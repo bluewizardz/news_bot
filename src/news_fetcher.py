@@ -2,7 +2,7 @@ import html
 import json
 import re
 from pathlib import Path
-from typing import List, Dict
+from typing import Dict, List
 import feedparser
 import trafilatura
 
@@ -20,6 +20,43 @@ def _clean_html(raw: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _extract_rss_image(entry) -> str:
+    # 1. media:content / media:thumbnail
+    for attr in ("media_content", "media_thumbnail"):
+        items = getattr(entry, attr, None) or []
+        for item in items:
+            url = item.get("url", "").strip()
+            if url.startswith("http"):
+                return url
+    # 2. enclosures
+    for enc in getattr(entry, "enclosures", None) or []:
+        url = enc.get("href") or enc.get("url") or ""
+        t = (enc.get("type") or "").lower()
+        if url.startswith("http") and ("image" in t or any(url.lower().endswith(e) for e in (".jpg", ".jpeg", ".png", ".webp"))):
+            return url
+    # 3. <img src="..."> inside RSS HTML description
+    summary_raw = getattr(entry, "summary", "") or ""
+    m = re.search(r'<img[^>]+src=["\'](https?://[^"\']+)["\']', summary_raw, re.I)
+    if m:
+        return html.unescape(m.group(1))
+    return ""
+
+
+def resolve_article_url(url: str) -> str:
+    """Decodes opaque Google News RSS links into the real publisher URL (only call for selected stories)."""
+    if not url or "news.google.com" not in url:
+        return url
+    try:
+        from googlenewsdecoder import gnewsdecoder
+
+        res = gnewsdecoder(url, interval=1, timeout=15)
+        if isinstance(res, dict) and (res.get("success") or res.get("status")) and res.get("decoded_url"):
+            return res["decoded_url"]
+    except Exception as e:
+        print(f"[news_fetcher] Google News URL decode failed: {e}")
+    return url
+
+
 def load_seen() -> set:
     if not SEEN_FILE.exists():
         return set()
@@ -31,9 +68,8 @@ def load_seen() -> set:
 
 def save_seen(seen_urls: List[str], max_keep: int = 300) -> None:
     SEEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    trimmed = seen_urls[-max_keep:]
     SEEN_FILE.write_text(
-        json.dumps(trimmed, ensure_ascii=False, indent=2), encoding="utf-8"
+        json.dumps(seen_urls[-max_keep:], ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
 
@@ -64,21 +100,20 @@ def fetch_trending_news(limit: int = 12) -> List[Dict]:
             title = _clean_html(getattr(entry, "title", ""))
             link = getattr(entry, "link", "").strip()
             summary = _clean_html(getattr(entry, "summary", ""))
+            rss_image = _extract_rss_image(entry)
+
             source = ""
             if hasattr(entry, "source") and hasattr(entry.source, "title"):
                 source = _clean_html(entry.source.title)
             source = source or feed_name
 
-            if not title or not link:
-                continue
-            if link in seen:
+            if not title or not link or link in seen:
                 continue
             norm_title = re.sub(r"\W+", "", title.lower())[:50]
             if norm_title in seen_titles:
                 continue
             seen_titles.add(norm_title)
 
-            # Skip scraping Google News redirect wrappers; use RSS summary cleanly
             if "news.google.com" in link:
                 snippet = summary or title
             else:
@@ -89,6 +124,7 @@ def fetch_trending_news(limit: int = 12) -> List[Dict]:
                     "title": title,
                     "url": link,
                     "source": source,
+                    "rss_image": rss_image,
                     "published": getattr(entry, "published", ""),
                     "summary": snippet,
                 }
@@ -97,10 +133,3 @@ def fetch_trending_news(limit: int = 12) -> List[Dict]:
                 return items
 
     return items
-
-
-if __name__ == "__main__":
-    news = fetch_trending_news(limit=8)
-    print(f"Fetched {len(news)} fresh news items:")
-    for i, n in enumerate(news, 1):
-        print(f"{i}. [{n['source']}] {n['title']}")
