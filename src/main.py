@@ -17,7 +17,6 @@ OUT_DIR = Path("output")
 
 
 def _align_display_cues(tts_cues: List[Dict], display_text: str, duration: float) -> List[Dict]:
-    """Maps Hinglish display sentences (English words in English script) onto exact TTS cue timestamps."""
     parts = [p.strip() for p in re.split(r"(?<=[।.!?])\s+", (display_text or "").strip()) if p.strip()]
     if not parts:
         return tts_cues
@@ -26,7 +25,6 @@ def _align_display_cues(tts_cues: List[Dict], display_text: str, duration: float
             {"start": c["start"], "end": c["end"], "text": p}
             for c, p in zip(tts_cues, parts)
         ]
-    # Safe proportional fallback if sentence punctuation counts differ slightly
     total_chars = max(1, sum(len(p) for p in parts))
     out: List[Dict] = []
     acc = 0.0
@@ -39,7 +37,7 @@ def _align_display_cues(tts_cues: List[Dict], display_text: str, duration: float
 
 def _build_description(base_desc: str, sources: List[Dict], credits: List[str]) -> str:
     src_lines = "\n".join(f"- {s['source']}: {s['url']}" for s in sources if s.get("url"))
-    credit_lines = "\n".join(f"- {c}" for c in dict.fromkeys(credits[:15]))
+    credit_lines = "\n".join(f"- {c}" for c in dict.fromkeys(credits[:25]))
     return (
         f"{base_desc}\n\n"
         f"मुख्य समाचार स्रोत:\n{src_lines}\n\n"
@@ -56,27 +54,28 @@ def main() -> None:
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    print("1/6 Fetching trending India Hindi news...")
-    candidates = fetch_trending_news(limit=12)
-    if len(candidates) < 3:
-        raise RuntimeError("Not enough fresh news items found today.")
+    print("1/6 Fetching trending India Hindi news (multi-feed pool)...")
+    candidates = fetch_trending_news(limit=28, per_feed=10)
+    if len(candidates) < 6:
+        raise RuntimeError(f"Not enough fresh news items found today ({len(candidates)}).")
     candidate_by_url = {c["url"]: c for c in candidates}
     print(f"    Found {len(candidates)} fresh articles.")
 
-    print("2/6 Generating dual TTS + Display script with Gemini...")
+    print("2/6 Generating dual TTS + Display script with Gemini (6–12 dynamic stories)...")
     pkg = generate_daily_script(candidates)
+    total_stories = len(pkg.segments)
+    print(f"    Selected {total_stories} distinct stories today.")
     print(f"    Title (Long):  {pkg.long_meta.title_hi}")
     print(f"    Title (Short): {pkg.short_meta.title_hi}")
 
     fetcher = MediaFetcher()
 
-    print("3/6 Building 16:9 bulletin audio, lip-sync & REAL news visuals...")
+    print(f"3/6 Building 16:9 bulletin ({total_stories} stories) audio, lip-sync & REAL news visuals...")
     long_segments: List[Dict] = []
     source_list: List[Dict] = []
     short_reuse_assets: List[Dict] = []
     thumb_bg_img = None
 
-    # Intro (pure Devanagari for speech, English-script display words for screen)
     intro_tts = synthesize_segment(pkg.long_intro_tts_hi, WORK_DIR / "tts", "intro")
     intro_av = render_avatar_overlay(
         intro_tts["wav"], intro_tts["duration"], WORK_DIR / "avatar" / "intro.mov", render_size=540
@@ -86,7 +85,7 @@ def main() -> None:
         media_queries=["india news"],
         out_dir=WORK_DIR / "media",
         prefix="intro",
-        headline_hi=f"आज की 5 बड़ी खबरें — {pkg.date_hi}",
+        headline_hi=f"आज की {total_stories} बड़ी खबरें — {pkg.date_hi}",
         source_name="दैनिक भारत",
         target_count=2,
         include_headline_card=True,
@@ -103,7 +102,6 @@ def main() -> None:
         }
     )
 
-    # 5 News Stories
     for i, seg in enumerate(pkg.segments, 1):
         tts = synthesize_segment(seg.narration_tts_hi, WORK_DIR / "tts", f"story_{i}")
         av_mov = render_avatar_overlay(
@@ -113,7 +111,7 @@ def main() -> None:
         orig = candidate_by_url.get(seg.source_url, {})
         rss_img = orig.get("rss_image", "")
         resolved_url = resolve_article_url(seg.source_url)
-        print(f"    Story {i} [{seg.source_name}] -> {resolved_url[:75]}")
+        print(f"    Story {i}/{total_stories} [{seg.source_name}] -> {resolved_url[:75]}")
 
         assets = fetcher.fetch_for_segment(
             entity_queries=seg.entity_queries,
@@ -142,7 +140,7 @@ def main() -> None:
             elif assets:
                 short_reuse_assets.append(assets[0])
 
-        short_src = seg.source_name.split()[0][:12] if seg.source_name else "NEWS"
+        short_src = seg.source_name.split()[0][:10] if seg.source_name else "NEWS"
         source_list.append({"source": seg.source_name, "url": resolved_url or seg.source_url})
         long_segments.append(
             {
@@ -152,11 +150,10 @@ def main() -> None:
                 "avatar_mov": av_mov,
                 "assets": assets,
                 "headline": seg.headline_hi,
-                "tab_label": f"खबर {i}/5 • {short_src}",
+                "tab_label": f"खबर {i}/{total_stories} • {short_src}",
             }
         )
 
-    # Outro
     outro_tts = synthesize_segment(pkg.long_outro_tts_hi, WORK_DIR / "tts", "outro")
     outro_av = render_avatar_overlay(
         outro_tts["wav"], outro_tts["duration"], WORK_DIR / "avatar" / "outro.mov", render_size=540
@@ -242,7 +239,7 @@ def main() -> None:
         if seg.source_url and seg.source_url not in seen:
             seen.append(seg.source_url)
     save_seen(seen)
-    print("Done! Daily bulletin + Short uploaded and seen_news.json updated.")
+    print(f"Done! {total_stories}-story bulletin + Short uploaded and seen_news.json updated.")
 
 
 if __name__ == "__main__":

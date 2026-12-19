@@ -7,14 +7,27 @@ from PIL import Image, ImageDraw, ImageFilter
 BG_MUSIC_PATH = Path("assets/bg_music.mp3")
 AVATAR_DIR = Path("assets/avatar")
 FPS = 30
+SS = 2  # Supersampling scale for crisp, anti-aliased shapes
 
-# Navy + glowing amber-orange broadcast theme (matches reference mockup)
+# Navy + glowing amber-orange broadcast theme
 NAVY_TOP = (3, 24, 56)           # #031838
 NAVY_MID = (7, 45, 97)           # #072D61
 NAVY_BOT = (2, 16, 38)           # #021026
-GOLD_BRIGHT = (255, 191, 46)     # #FFBF2E
-ORANGE_GLOW = (255, 132, 0)      # #FF8400
-ORANGE_DEEP = (232, 102, 0)      # #E86600
+GOLD_BRIGHT = (255, 206, 86)     # #FFCE56
+ORANGE_GLOW = (255, 138, 0)      # #FF8A00
+ORANGE_DEEP = (228, 98, 0)       # #E46200
+
+
+def _s(v: float) -> int:
+    return int(round(v * SS))
+
+
+def _sbox(box: List[float]) -> List[int]:
+    return [_s(v) for v in box]
+
+
+def _spts(pts: List[Tuple[float, float]]) -> List[Tuple[int, int]]:
+    return [(_s(x), _s(y)) for x, y in pts]
 
 
 def _run(cmd: List[str], cwd: Optional[Path] = None) -> None:
@@ -81,86 +94,91 @@ def _chunk_cues(cues: List[Dict], line_chars: int, max_lines: int = 2) -> List[D
     return out
 
 
-def _add_glow_flare(canvas: Image.Image, cx: int, cy: int, w: int = 220, h: int = 18) -> None:
-    """Adds a crisp golden-white specular flare streak onto glowing border lines."""
-    fl = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    fd = ImageDraw.Draw(fl)
-    fd.ellipse([cx - w // 2, cy - h // 2, cx + w // 2, cy + h // 2], fill=(255, 165, 20, 145))
-    fd.ellipse([cx - w // 4, cy - h // 4, cx + w // 4, cy + h // 4], fill=(255, 240, 180, 230))
-    fl = fl.filter(ImageFilter.GaussianBlur(radius=6))
-    canvas.alpha_composite(fl)
-
-
 def _make_studio_bg(width: int, height: int) -> Image.Image:
-    """Deep navy studio background with subtle radial light, right dot grid & orange corner ribbons."""
-    img = Image.new("RGB", (width, height))
+    """2x supersampled deep navy studio background with smooth gradients, crisp dot grid & sharp ribbons."""
+    W, H = width * SS, height * SS
+    img = Image.new("RGB", (W, H))
     draw = ImageDraw.Draw(img)
-    for y in range(height):
-        t = y / max(1, height - 1)
+    for y in range(H):
+        t = y / max(1, H - 1)
         if t < 0.45:
             u = t / 0.45
             c = tuple(int(NAVY_TOP[i] * (1 - u) + NAVY_MID[i] * u) for i in range(3))
         else:
             u = (t - 0.45) / 0.55
             c = tuple(int(NAVY_MID[i] * (1 - u) + NAVY_BOT[i] * u) for i in range(3))
-        draw.line([(0, y), (width, y)], fill=c)
+        draw.line([(0, y), (W, y)], fill=c)
 
     rgba = img.convert("RGBA")
 
     # Soft blue ambient glow behind avatar area
-    glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
     if width > height:
-        gd.ellipse((1250, 100, 1980, 820), fill=(18, 86, 175, 95))
-        gd.ellipse((0, 0, 560, 420), fill=(255, 130, 0, 55))
+        gd.ellipse(_sbox([1250, 100, 1980, 820]), fill=(18, 86, 175, 80))
+        gd.ellipse(_sbox([0, 0, 560, 420]), fill=(255, 130, 0, 42))
     else:
-        gd.ellipse((160, 620, 920, 1320), fill=(18, 86, 175, 95))
-        gd.ellipse((-80, -80, 420, 320), fill=(255, 130, 0, 50))
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=85))
+        gd.ellipse(_sbox([160, 620, 920, 1320]), fill=(18, 86, 175, 80))
+        gd.ellipse(_sbox([-80, -80, 420, 320]), fill=(255, 130, 0, 38))
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=_s(85)))
     rgba = Image.alpha_composite(rgba, glow)
 
-    # Subtle halftone dot-matrix texture behind avatar side (modern digital world-map vibe)
-    dots = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    # Crisp halftone dot-matrix behind avatar area
+    dots = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     dd = ImageDraw.Draw(dots)
     step = 18
     if width > height:
-        x0, x1, y0, y1 = 1260, 1920, 120, 740
-        cx, cy = 1600, 430
+        x0, x1, y0, y1, cx, cy = 1260, 1920, 120, 740, 1600, 430
     else:
-        x0, x1, y0, y1 = 40, 1040, 700, 1220
-        cx, cy = 540, 950
+        x0, x1, y0, y1, cx, cy = 40, 1040, 700, 1220, 540, 950
     for y in range(y0, y1, step):
         for x in range(x0, x1, step):
             dist = math.hypot((x - cx) / 360.0, (y - cy) / 300.0)
             if dist < 1.15:
-                alpha = int(48 * max(0.0, 1.0 - dist / 1.15))
+                alpha = int(50 * max(0.0, 1.0 - dist / 1.15))
                 if alpha > 4:
-                    dd.ellipse([x - 2, y - 2, x + 2, y + 2], fill=(90, 165, 255, alpha))
+                    dd.ellipse(_sbox([x - 2, y - 2, x + 2, y + 2]), fill=(95, 170, 255, alpha))
     rgba = Image.alpha_composite(rgba, dots)
 
-    # Diagonal orange-amber corner ribbons (top-left & bottom-right)
-    rib = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    # Razor-sharp diagonal orange-amber corner ribbons (anti-aliased via 2x supersampling)
+    rib = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     rd = ImageDraw.Draw(rib)
     if width > height:
-        rd.polygon([(0, 0), (140, 0), (0, 165)], fill=(*ORANGE_DEEP, 235))
-        rd.polygon([(140, 0), (220, 0), (0, 260), (0, 165)], fill=(*ORANGE_GLOW, 210))
-        rd.polygon([(220, 0), (242, 0), (0, 286), (0, 260)], fill=(*GOLD_BRIGHT, 140))
+        rd.polygon(_spts([(0, 0), (140, 0), (0, 165)]), fill=(*ORANGE_DEEP, 240))
+        rd.polygon(_spts([(140, 0), (220, 0), (0, 260), (0, 165)]), fill=(*ORANGE_GLOW, 220))
+        rd.polygon(_spts([(220, 0), (242, 0), (0, 286), (0, 260)]), fill=(*GOLD_BRIGHT, 160))
 
-        rd.polygon([(1650, 1080), (1920, 760), (1920, 860), (1735, 1080)], fill=(*ORANGE_GLOW, 215))
-        rd.polygon([(1735, 1080), (1920, 860), (1920, 1080)], fill=(*ORANGE_DEEP, 235))
-        rd.polygon([(1560, 1080), (1920, 650), (1920, 710), (1610, 1080)], fill=(*GOLD_BRIGHT, 130))
+        rd.polygon(_spts([(1650, 1080), (1920, 760), (1920, 860), (1735, 1080)]), fill=(*ORANGE_GLOW, 225))
+        rd.polygon(_spts([(1735, 1080), (1920, 860), (1920, 1080)]), fill=(*ORANGE_DEEP, 240))
+        rd.polygon(_spts([(1560, 1080), (1920, 650), (1920, 710), (1610, 1080)]), fill=(*GOLD_BRIGHT, 150))
     else:
-        rd.polygon([(0, 0), (185, 0), (0, 195)], fill=(*ORANGE_DEEP, 230))
-        rd.polygon([(185, 0), (255, 0), (0, 270), (0, 195)], fill=(*ORANGE_GLOW, 200))
-        rd.polygon([(780, 1920), (1080, 1580), (1080, 1660), (850, 1920)], fill=(*ORANGE_GLOW, 205))
-        rd.polygon([(850, 1920), (1080, 1660), (1080, 1920)], fill=(*ORANGE_DEEP, 225))
+        rd.polygon(_spts([(0, 0), (185, 0), (0, 195)]), fill=(*ORANGE_DEEP, 235))
+        rd.polygon(_spts([(185, 0), (255, 0), (0, 270), (0, 195)]), fill=(*ORANGE_GLOW, 215))
+        rd.polygon(_spts([(780, 1920), (1080, 1580), (1080, 1660), (850, 1920)]), fill=(*ORANGE_GLOW, 215))
+        rd.polygon(_spts([(850, 1920), (1080, 1660), (1080, 1920)]), fill=(*ORANGE_DEEP, 235))
     rgba = Image.alpha_composite(rgba, rib)
-    return rgba
+
+    return rgba.resize((width, height), Image.Resampling.LANCZOS)
+
+
+def _get_cached_studio_bg(width: int, height: int, work_dir: Path) -> Image.Image:
+    cache_png = work_dir / f"studio_bg_cache_{width}x{height}.png"
+    if not cache_png.exists():
+        _make_studio_bg(width, height).save(cache_png)
+    return Image.open(cache_png).convert("RGBA")
+
+
+def _make_rounded_mask(bw: int, bh: int, radius: int) -> Image.Image:
+    hi_m = Image.new("L", (bw * SS, bh * SS), 0)
+    ImageDraw.Draw(hi_m).rounded_rectangle(
+        [0, 0, bw * SS - 1, bh * SS - 1], radius=radius * SS, fill=255
+    )
+    return hi_m.resize((bw, bh), Image.Resampling.LANCZOS)
 
 
 def _make_circle_mask(diameter: int, out_png: Path) -> Path:
-    """Anti-aliased grayscale circular mask for clean avatar clipping."""
-    hi = diameter * 2
+    """4x supersampled circular mask for zero-jagged avatar clipping."""
+    hi = diameter * 4
     m = Image.new("L", (hi, hi), 0)
     ImageDraw.Draw(m).ellipse([2, 2, hi - 3, hi - 3], fill=255)
     m = m.resize((diameter, diameter), Image.Resampling.LANCZOS)
@@ -169,18 +187,19 @@ def _make_circle_mask(diameter: int, out_png: Path) -> Path:
 
 
 def _make_avatar_disc(diameter: int, out_png: Path) -> Path:
-    """Solid dark-blue radial vignette disc placed cleanly behind the circular avatar."""
-    hi = diameter * 2
+    """Smooth dark-blue radial vignette disc (120 steps, zero banding, 2x supersampled)."""
+    hi = diameter * SS
     disc = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
     d = ImageDraw.Draw(disc)
     cx = cy = hi // 2
-    for step in range(40, 0, -1):
-        frac = step / 40.0
-        r = int((hi // 2 - 2) * frac)
+    steps = 120
+    for step in range(steps, 0, -1):
+        frac = step / float(steps)
+        r = (hi // 2 - 2) * frac
         col = (
-            int(2 + 12 * (1 - frac)),
-            int(24 + 42 * (1 - frac)),
-            int(58 + 68 * (1 - frac)),
+            int(2 + 13 * (1 - frac)),
+            int(24 + 44 * (1 - frac)),
+            int(58 + 70 * (1 - frac)),
             255,
         )
         d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=col)
@@ -189,120 +208,140 @@ def _make_avatar_disc(diameter: int, out_png: Path) -> Path:
     return out_png
 
 
-def _draw_gold_rounded_border(canvas: Image.Image, box: List[int], radius: int, width: int = 3) -> None:
+def _draw_crisp_gold_rounded_border(
+    canvas: Image.Image, box: List[float], radius: float, width: float = 3.0
+) -> None:
+    """Draws border on an already-2x-supersampled canvas with tight, clean bloom (zero blur blob)."""
     glow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    ImageDraw.Draw(glow).rounded_rectangle(box, radius=radius, outline=(*ORANGE_GLOW, 175), width=width + 5)
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=6))
+    ImageDraw.Draw(glow).rounded_rectangle(
+        _sbox(box), radius=_s(radius), outline=(*ORANGE_GLOW, 130), width=_s(width + 2.5)
+    )
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=_s(2.8)))
     canvas.alpha_composite(glow)
-    ImageDraw.Draw(canvas).rounded_rectangle(box, radius=radius, outline=(*GOLD_BRIGHT, 255), width=width)
+    ImageDraw.Draw(canvas).rounded_rectangle(
+        _sbox(box), radius=_s(radius), outline=(*GOLD_BRIGHT, 255), width=_s(width)
+    )
 
 
-def _draw_gold_circle_ring(canvas: Image.Image, cx: int, cy: int, r: int, thickness: int = 11) -> None:
-    box = [cx - r, cy - r, cx + r, cy + r]
+def _draw_crisp_gold_circle_ring(
+    canvas: Image.Image, cx: float, cy: float, r: float, thickness: float = 11.0
+) -> None:
+    """Uniform, razor-sharp concentric amber-gold ring on a 2x canvas—NO offset blur glint spot."""
+    outer_box = _sbox([cx - r, cy - r, cx + r, cy + r])
     glow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    ImageDraw.Draw(glow).ellipse(box, outline=(*ORANGE_GLOW, 195), width=thickness + 10)
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=9))
+    ImageDraw.Draw(glow).ellipse(outer_box, outline=(*ORANGE_GLOW, 115), width=_s(thickness + 4))
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=_s(3.2)))
     canvas.alpha_composite(glow)
 
-    ImageDraw.Draw(canvas).ellipse(box, outline=(*ORANGE_GLOW, 255), width=thickness)
-    inner_box = [cx - r + 2, cy - r + 2, cx + r - 2, cy + r - 2]
-    ImageDraw.Draw(canvas).ellipse(inner_box, outline=(*GOLD_BRIGHT, 255), width=max(3, thickness // 2))
+    d = ImageDraw.Draw(canvas)
+    # Deep amber outer rim
+    d.ellipse(outer_box, outline=(*ORANGE_DEEP, 255), width=_s(thickness))
+    # Main vibrant amber-orange band
+    mid_r = r - 1.2
+    d.ellipse(_sbox([cx - mid_r, cy - mid_r, cx + mid_r, cy + mid_r]), outline=(*ORANGE_GLOW, 255), width=_s(thickness - 2.4))
+    # Crisp bright gold inner accent line
+    in_r = r - 2.8
+    d.ellipse(_sbox([cx - in_r, cy - in_r, cx + in_r, cy + in_r]), outline=(*GOLD_BRIGHT, 255), width=_s(3.2))
 
-    # Bright glint on top-right edge of circle ring (matches mockup)
-    gx = int(cx + r * math.cos(math.radians(-42)))
-    gy = int(cy + r * math.sin(math.radians(-42)))
-    _add_glow_flare(canvas, gx, gy, w=68, h=22)
+
+def _add_thin_specular_line(canvas: Image.Image, cx: float, cy: float, length: float) -> None:
+    """Subtle razor-thin gleam on horizontal box borders (much cleaner than a wide blurry flare)."""
+    fl = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    fd = ImageDraw.Draw(fl)
+    fd.line(_spts([(cx - length / 2, cy), (cx + length / 2, cy)]), fill=(255, 240, 185, 210), width=_s(2.5))
+    fl = fl.filter(ImageFilter.GaussianBlur(radius=_s(1.6)))
+    canvas.alpha_composite(fl)
 
 
 def _make_long_chrome_over(out_png: Path) -> Path:
     W, H = 1920, 1080
-    ui = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ui = Image.new("RGBA", (W * SS, H * SS), (0, 0, 0, 0))
     d = ImageDraw.Draw(ui)
 
-    # Top connecting glowing horizontal line
-    d.line([(708, 62), (1532, 62)], fill=(*GOLD_BRIGHT, 200), width=2)
+    # Connecting horizontal gold line
+    d.line(_spts([(708, 62), (1532, 62)]), fill=(*GOLD_BRIGHT, 220), width=_s(2))
 
     # Top-left pill (Brand + Date)
-    d.rounded_rectangle([72, 28, 708, 96], radius=34, fill=(3, 25, 59, 240))
-    _draw_gold_rounded_border(ui, [72, 28, 708, 96], radius=34, width=3)
+    d.rounded_rectangle(_sbox([72, 28, 708, 96]), radius=_s(34), fill=(3, 25, 59, 242))
+    _draw_crisp_gold_rounded_border(ui, [72, 28, 708, 96], radius=34, width=3)
     d = ImageDraw.Draw(ui)
-    d.ellipse([100, 45, 134, 79], fill=(*ORANGE_GLOW, 255))
+    d.ellipse(_sbox([100, 45, 134, 79]), fill=(*ORANGE_GLOW, 255))
 
     # Top-right source credit pill
-    d.rounded_rectangle([1532, 28, 1868, 96], radius=34, fill=(4, 24, 54, 215), outline=(165, 200, 235, 165), width=2)
+    d.rounded_rectangle(
+        _sbox([1532, 28, 1868, 96]),
+        radius=_s(34),
+        fill=(4, 24, 54, 220),
+        outline=(165, 200, 235, 180),
+        width=_s(2),
+    )
 
-    # Main photo card border glow (matches photo slot x=74..1326, y=126..704)
-    _draw_gold_rounded_border(ui, [74, 126, 1326, 704], radius=28, width=4)
+    # Photo card crisp border (photo slot x=74..1326, y=126..704)
+    _draw_crisp_gold_rounded_border(ui, [74, 126, 1326, 704], radius=28, width=3.5)
 
-    # Circular avatar gold glowing ring (center 1625, 445, r=226)
-    _draw_gold_circle_ring(ui, cx=1625, cy=445, r=226, thickness=12)
+    # Circular avatar clean sharp gold ring (center 1625, 445, r=226)
+    _draw_crisp_gold_circle_ring(ui, cx=1625, cy=445, r=226, thickness=11)
 
     # Bottom wide dark-navy subtitle panel (x=58..1862, y=792..1030)
     d = ImageDraw.Draw(ui)
-    d.rounded_rectangle([58, 792, 1862, 1030], radius=28, fill=(2, 21, 48, 242))
-    _draw_gold_rounded_border(ui, [58, 792, 1862, 1030], radius=28, width=3)
+    d.rounded_rectangle(_sbox([58, 792, 1862, 1030]), radius=_s(28), fill=(2, 21, 48, 244))
+    _draw_crisp_gold_rounded_border(ui, [58, 792, 1862, 1030], radius=28, width=3)
 
-    # Angled orange-amber trapezoid tab on top-left lip (y=732..798)
+    # Crisp angled orange trapezoid tab on top-left lip
     d = ImageDraw.Draw(ui)
-    tab_poly = [(62, 798), (76, 738), (470, 738), (508, 798)]
-    # Subtle glow behind tab
-    tg = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(tg).polygon(tab_poly, fill=(*ORANGE_GLOW, 160))
-    tg = tg.filter(ImageFilter.GaussianBlur(radius=6))
-    ui.alpha_composite(tg)
-    d = ImageDraw.Draw(ui)
+    tab_poly = _spts([(62, 798), (76, 738), (470, 738), (508, 798)])
     d.polygon(tab_poly, fill=(*ORANGE_GLOW, 255))
-    # Bright top amber sheen
-    d.polygon([(76, 738), (470, 738), (484, 760), (70, 760)], fill=(*GOLD_BRIGHT, 175))
-    d.line([(76, 738), (470, 738)], fill=(255, 240, 175, 230), width=2)
+    d.polygon(_spts([(76, 738), (470, 738), (484, 759), (70, 759)]), fill=(*GOLD_BRIGHT, 170))
+    d.line(_spts([(76, 738), (470, 738)]), fill=(255, 242, 185, 235), width=_s(2))
 
-    # Two specular lens flares on subtitle box gold border (exact mockup accent)
-    _add_glow_flare(ui, 1695, 792, w=230, h=16)
-    _add_glow_flare(ui, 315, 1030, w=250, h=16)
+    # Subtle crisp highlights on bottom card border
+    _add_thin_specular_line(ui, 1695, 792, 170)
+    _add_thin_specular_line(ui, 315, 1030, 190)
 
+    ui = ui.resize((W, H), Image.Resampling.LANCZOS)
     ui.save(out_png)
     return out_png
 
 
 def _make_short_chrome_over(out_png: Path) -> Path:
     W, H = 1080, 1920
-    ui = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ui = Image.new("RGBA", (W * SS, H * SS), (0, 0, 0, 0))
     d = ImageDraw.Draw(ui)
 
     # Top pill (Brand + Date)
-    d.rounded_rectangle([150, 48, 930, 118], radius=35, fill=(3, 25, 59, 240))
-    _draw_gold_rounded_border(ui, [150, 48, 930, 118], radius=35, width=3)
+    d.rounded_rectangle(_sbox([150, 48, 930, 118]), radius=_s(35), fill=(3, 25, 59, 242))
+    _draw_crisp_gold_rounded_border(ui, [150, 48, 930, 118], radius=35, width=3)
     d = ImageDraw.Draw(ui)
-    d.ellipse([182, 66, 216, 100], fill=(*ORANGE_GLOW, 255))
+    d.ellipse(_sbox([182, 66, 216, 100]), fill=(*ORANGE_GLOW, 255))
 
-    # Photo card glowing gold border (x=56..1024, y=194..724)
-    _draw_gold_rounded_border(ui, [56, 194, 1024, 724], radius=28, width=4)
+    # Photo card crisp border (x=56..1024, y=194..724)
+    _draw_crisp_gold_rounded_border(ui, [56, 194, 1024, 724], radius=28, width=3.5)
 
-    # Centered circular avatar ring (cx=540, cy=946, r=184)
-    _draw_gold_circle_ring(ui, cx=540, cy=946, r=184, thickness=11)
+    # Centered circular avatar crisp ring (cx=540, cy=946, r=184)
+    _draw_crisp_gold_circle_ring(ui, cx=540, cy=946, r=184, thickness=10)
 
-    # Bottom dark-navy subtitle panel (keeps bottom ~290px free for YouTube Shorts UI!)
+    # Bottom dark-navy subtitle panel (leaves bottom ~290px free for Shorts UI)
     d = ImageDraw.Draw(ui)
-    d.rounded_rectangle([54, 1228, 1026, 1630], radius=28, fill=(2, 21, 48, 242))
-    _draw_gold_rounded_border(ui, [54, 1228, 1026, 1630], radius=28, width=3)
+    d.rounded_rectangle(_sbox([54, 1228, 1026, 1630]), radius=_s(28), fill=(2, 21, 48, 244))
+    _draw_crisp_gold_rounded_border(ui, [54, 1228, 1026, 1630], radius=28, width=3)
 
-    # Angled orange tab on top-left lip
-    tab_poly = [(58, 1234), (72, 1172), (465, 1172), (502, 1234)]
     d = ImageDraw.Draw(ui)
-    d.polygon(tab_poly, fill=(*ORANGE_GLOW, 255))
-    d.polygon([(72, 1172), (465, 1172), (478, 1196), (66, 1196)], fill=(*GOLD_BRIGHT, 175))
-    d.line([(72, 1172), (465, 1172)], fill=(255, 240, 175, 230), width=2)
+    d.polygon(_spts([(58, 1234), (72, 1172), (465, 1172), (502, 1234)]), fill=(*ORANGE_GLOW, 255))
+    d.polygon(_spts([(72, 1172), (465, 1172), (478, 1194), (66, 1194)]), fill=(*GOLD_BRIGHT, 170))
+    d.line(_spts([(72, 1172), (465, 1172)]), fill=(255, 242, 185, 235), width=_s(2))
 
-    _add_glow_flare(ui, 870, 1228, w=200, h=14)
-    _add_glow_flare(ui, 260, 1630, w=210, h=14)
+    _add_thin_specular_line(ui, 865, 1228, 150)
+    _add_thin_specular_line(ui, 260, 1630, 160)
 
+    ui = ui.resize((W, H), Image.Resampling.LANCZOS)
     ui.save(out_png)
     return out_png
 
 
-def _compose_photo_in_studio(src_path: Path, out_jpg: Path, width: int, height: int) -> Path:
-    """Places photo cleanly inside the rounded gold-border card slot over the studio background."""
-    canvas = _make_studio_bg(width, height)
+def _compose_photo_in_studio(
+    src_path: Path, out_png: Path, width: int, height: int, work_dir: Path
+) -> Path:
+    canvas = _get_cached_studio_bg(width, height, work_dir).copy()
     if width > height:
         bx, by, bw, bh = 74, 126, 1252, 578
     else:
@@ -311,7 +350,6 @@ def _compose_photo_in_studio(src_path: Path, out_jpg: Path, width: int, height: 
     with Image.open(src_path) as raw:
         img = raw.convert("RGB")
 
-    # Smart fit: landscape photos fill the frame nicely; tall portrait photos get blurred backdrop so faces never crop!
     src_ratio = img.width / max(1, img.height)
     box_ratio = bw / bh
     if 0.62 <= src_ratio / box_ratio <= 1.65:
@@ -331,33 +369,29 @@ def _compose_photo_in_studio(src_path: Path, out_jpg: Path, width: int, height: 
         fg = img.resize((fw, fh), Image.Resampling.LANCZOS).convert("RGBA")
         card.alpha_composite(fg, ((bw - fw) // 2, (bh - fh) // 2))
 
-    # Crisp rounded corner mask (border glow is overlaid cleanly on chrome_over.png)
-    mask = Image.new("L", (bw, bh), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, bw - 1, bh - 1], radius=28, fill=255)
+    # Crisp 2x supersampled rounded mask
+    mask = _make_rounded_mask(bw, bh, radius=28)
     canvas.paste(card, (bx, by), mask)
-    canvas.convert("RGB").save(out_jpg, quality=94)
-    return out_jpg
+    canvas.convert("RGB").save(out_png, format="PNG")
+    return out_png
 
 
 def _make_headline_card_png(
     headline: str,
     source_name: str,
     date_hi: str,
-    out_jpg: Path,
+    out_png: Path,
     width: int,
     height: int,
     work_dir: Path,
 ) -> Path:
-    canvas = _make_studio_bg(width, height)
-    d = ImageDraw.Draw(canvas)
+    canvas = _get_cached_studio_bg(width, height, work_dir).copy()
+    hi_overlay = Image.new("RGBA", (width * SS, height * SS), (0, 0, 0, 0))
+    d = ImageDraw.Draw(hi_overlay)
 
     if width > height:
-        bx, by, bw, bh = 74, 126, 1252, 578
-        d.rounded_rectangle([bx, by, bx + bw, by + bh], radius=28, fill=(4, 24, 58, 228))
-        d.rounded_rectangle([120, 174, 385, 242], radius=34, fill=(*ORANGE_GLOW, 255))
-        base_jpg = work_dir / f"hc_base_{out_jpg.stem}.jpg"
-        canvas.convert("RGB").save(base_jpg, quality=94)
-
+        d.rounded_rectangle(_sbox([74, 126, 1326, 704]), radius=_s(28), fill=(4, 24, 58, 232))
+        d.rounded_rectangle(_sbox([120, 174, 385, 242]), radius=_s(34), fill=(*ORANGE_GLOW, 255))
         wrapped = "\\N".join(_esc_ass(x) for x in _wrap_lines(headline, max_chars=23)[:3])
         ass_body = f"""[Script Info]
 ScriptType: v4.00+
@@ -369,7 +403,7 @@ WrapStyle: 2
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Kicker,Noto Sans Devanagari,38,&H00281404,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,60,60,0,1
 Style: Head,Noto Sans Devanagari,74,&H00FFFFFF,&H00FFFFFF,&H001A0A01,&H35000000,1,0,0,0,100,100,0,0,1,2,3,7,120,620,0,1
-Style: Src,Noto Sans Devanagari,34,&H0047D1FF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,7,120,620,0,1
+Style: Src,Noto Sans Devanagari,34,&H0056CEFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,7,120,620,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -378,12 +412,8 @@ Dialogue: 1,0:00:00.00,0:00:05.00,Head,,0,0,0,,{{\\pos(120,282)}}{wrapped}
 Dialogue: 1,0:00:00.00,0:00:05.00,Src,,0,0,0,,{{\\pos(120,618)}}{_esc_ass(source_name)}   •   {_esc_ass(date_hi)}
 """
     else:
-        bx, by, bw, bh = 56, 194, 968, 530
-        d.rounded_rectangle([bx, by, bx + bw, by + bh], radius=28, fill=(4, 24, 58, 228))
-        d.rounded_rectangle([395, 236, 685, 302], radius=33, fill=(*ORANGE_GLOW, 255))
-        base_jpg = work_dir / f"hc_base_{out_jpg.stem}.jpg"
-        canvas.convert("RGB").save(base_jpg, quality=94)
-
+        d.rounded_rectangle(_sbox([56, 194, 1024, 724]), radius=_s(28), fill=(4, 24, 58, 232))
+        d.rounded_rectangle(_sbox([395, 236, 685, 302]), radius=_s(33), fill=(*ORANGE_GLOW, 255))
         wrapped = "\\N".join(_esc_ass(x) for x in _wrap_lines(headline, max_chars=20)[:3])
         ass_body = f"""[Script Info]
 ScriptType: v4.00+
@@ -395,7 +425,7 @@ WrapStyle: 2
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Kicker,Noto Sans Devanagari,38,&H00281404,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,60,60,0,1
 Style: Head,Noto Sans Devanagari,64,&H00FFFFFF,&H00FFFFFF,&H001A0A01,&H35000000,1,0,0,0,100,100,0,0,1,2,3,5,90,90,0,1
-Style: Src,Noto Sans Devanagari,32,&H0047D1FF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,90,90,0,1
+Style: Src,Noto Sans Devanagari,32,&H0056CEFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,90,90,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -404,25 +434,27 @@ Dialogue: 1,0:00:00.00,0:00:05.00,Head,,0,0,0,,{{\\pos(540,468)}}{wrapped}
 Dialogue: 1,0:00:00.00,0:00:05.00,Src,,0,0,0,,{{\\pos(540,656)}}{_esc_ass(source_name)}
 """
 
-    ass_name = f"hc_{out_jpg.stem}.ass"
+    canvas = Image.alpha_composite(canvas, hi_overlay.resize((width, height), Image.Resampling.LANCZOS))
+    base_png = work_dir / f"hc_base_{out_png.stem}.png"
+    canvas.convert("RGB").save(base_png, format="PNG")
+
+    ass_name = f"hc_{out_png.stem}.ass"
     (work_dir / ass_name).write_text(ass_body, encoding="utf-8")
     _run(
         [
             "ffmpeg",
             "-y",
             "-i",
-            str(base_jpg.resolve()),
+            str(base_png.resolve()),
             "-vf",
             f"ass={ass_name}",
             "-frames:v",
             "1",
-            "-q:v",
-            "2",
-            str(out_jpg.resolve()),
+            str(out_png.resolve()),
         ],
         cwd=work_dir,
     )
-    return out_jpg
+    return out_png
 
 
 def _make_bg_part(
@@ -442,7 +474,7 @@ def _make_bg_part(
 
     if asset and asset["type"] == "video":
         vf = (
-            f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
             f"crop={width}:{height},fps={FPS},{fade_vf},setsar=1,format=yuv420p"
         )
         _run(
@@ -463,7 +495,7 @@ def _make_bg_part(
                 "-preset",
                 "veryfast",
                 "-crf",
-                "22",
+                "18",
                 "-video_track_timescale",
                 "15360",
                 str(out_mp4),
@@ -473,22 +505,22 @@ def _make_bg_part(
 
     if asset and asset["type"] in ("image", "article_image"):
         img_path = _compose_photo_in_studio(
-            asset["path"], work_dir / f"studio_{out_mp4.stem}.jpg", width, height
+            asset["path"], work_dir / f"studio_{out_mp4.stem}.png", width, height, work_dir
         )
     elif asset and asset["type"] == "headline_card":
         img_path = _make_headline_card_png(
             asset["headline"],
             asset.get("source_name", "मुख्य समाचार"),
             date_hi,
-            work_dir / f"hc_{out_mp4.stem}.jpg",
+            work_dir / f"hc_{out_mp4.stem}.png",
             width,
             height,
             work_dir,
         )
     else:
-        img_path = work_dir / f"fallback_{width}x{height}.jpg"
+        img_path = work_dir / f"fallback_{width}x{height}.png"
         if not img_path.exists():
-            _make_studio_bg(width, height).convert("RGB").save(img_path, quality=94)
+            _get_cached_studio_bg(width, height, work_dir).convert("RGB").save(img_path, format="PNG")
 
     _run(
         [
@@ -503,14 +535,14 @@ def _make_bg_part(
             "-t",
             f"{duration:.3f}",
             "-vf",
-            f"scale={width}:{height},{fade_vf},setsar=1,format=yuv420p",
+            f"scale={width}:{height}:flags=lanczos,{fade_vf},setsar=1,format=yuv420p",
             "-an",
             "-c:v",
             "libx264",
             "-preset",
             "veryfast",
             "-crf",
-            "22",
+            "18",
             "-video_track_timescale",
             "15360",
             str(out_mp4),
@@ -583,7 +615,6 @@ def _write_long_ass(
     subtitles: List[Dict],
     credit_badges: List[Tuple[float, float, str]],
 ) -> Path:
-    # BorderStyle=1 => zero subtitle background box; sits inside the glowing navy panel
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920
@@ -596,7 +627,7 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Brand,Noto Sans Devanagari,36,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,4,148,20,0,1
 Style: Credit,Noto Sans Devanagari,24,&H00F2F5FA,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,20,20,0,1
 Style: Tab,Noto Sans Devanagari,36,&H00281404,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,20,20,0,1
-Style: Sub,Noto Sans Devanagari,66,&H00FFFFFF,&H0047D1FF,&H001A0A01,&H35000000,1,0,0,0,100,100,0,0,1,3,0,5,90,90,0,1
+Style: Sub,Noto Sans Devanagari,66,&H00FFFFFF,&H0056CEFF,&H001A0A01,&H35000000,1,0,0,0,100,100,0,0,1,3,0,5,90,90,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -624,7 +655,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             f"{{\\pos(278,768){sz}}}{lbl}\n"
         )
 
-    # Centered inside x=58..1862, y=792..1030 — zero overlap with photo or orange tab!
     for chunk in _chunk_cues(subtitles, line_chars=44, max_lines=2):
         lines.append(
             f"Dialogue: 3,{_fmt_ass_time(chunk['start'])},{_fmt_ass_time(chunk['end'])},Sub,,0,0,0,,"
@@ -655,7 +685,7 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Brand,Noto Sans Devanagari,36,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,40,40,0,1
 Style: Credit,Noto Sans Devanagari,26,&H00E1D5CB,&H00FFFFFF,&H00090D18,&H33000000,1,0,0,0,100,100,0,0,1,2,1,5,40,40,0,1
 Style: Tab,Noto Sans Devanagari,34,&H00281404,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,20,20,0,1
-Style: Sub,Noto Sans Devanagari,64,&H00FFFFFF,&H0047D1FF,&H001A0A01,&H35000000,1,0,0,0,100,100,0,0,1,3,0,5,80,80,0,1
+Style: Sub,Noto Sans Devanagari,64,&H00FFFFFF,&H0056CEFF,&H001A0A01,&H35000000,1,0,0,0,100,100,0,0,1,3,0,5,80,80,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -677,7 +707,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f"Dialogue: 2,0:00:00.00,{end_all},Tab,,0,0,0,,{{\\pos(274,1203)}}{_esc_ass(tab_label)[:22]}\n"
     )
 
-    # Centered inside bottom dark-navy panel (y=1228..1630)
     for chunk in _chunk_cues(subtitles, line_chars=23, max_lines=3):
         lines.append(
             f"Dialogue: 3,{_fmt_ass_time(chunk['start'])},{_fmt_ass_time(chunk['end'])},Sub,,0,0,0,,"
@@ -745,10 +774,9 @@ def render_long_bulletin(
     ass_name = "long_overlays.ass"
     _write_long_ass(work_dir / ass_name, total_dur, date_hi, tab_labels, all_subs, credit_badges)
 
-    # Z-order: studio bg + rounded photo → navy circle disc → circular-clipped avatar → glowing rings/boxes/tab → text
     fc = (
         f"[0:v][1:v]overlay=x=1401:y=221[withdisc];"
-        f"[2:v]fps={FPS},scale={d_av}:{d_av}:force_original_aspect_ratio=decrease,"
+        f"[2:v]fps={FPS},scale={d_av}:{d_av}:force_original_aspect_ratio=decrease:flags=lanczos,"
         f"pad={d_av}:{d_av}:(ow-iw)/2:oh-ih:color=0x00000000,format=rgba,split[av1][av2];"
         f"[av1]alphaextract,format=gray[ava];"
         f"[3:v]format=gray[cm];"
@@ -775,8 +803,8 @@ def render_long_bulletin(
             "-t", f"{total_dur:.3f}",
             "-r", str(FPS),
             "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "22",
+            "-preset", "medium",
+            "-crf", "18",
             "-pix_fmt", "yuv420p",
             "-c:a", "copy",
             "-movflags", "+faststart",
@@ -827,7 +855,7 @@ def render_short_video(
 
     fc = (
         f"[0:v][1:v]overlay=x=358:y=764[withdisc];"
-        f"[2:v]fps={FPS},scale={d_av}:{d_av}:force_original_aspect_ratio=decrease,"
+        f"[2:v]fps={FPS},scale={d_av}:{d_av}:force_original_aspect_ratio=decrease:flags=lanczos,"
         f"pad={d_av}:{d_av}:(ow-iw)/2:oh-ih:color=0x00000000,format=rgba,split[av1][av2];"
         f"[av1]alphaextract,format=gray[ava];"
         f"[3:v]format=gray[cm];"
@@ -854,8 +882,8 @@ def render_short_video(
             "-t", f"{target_dur:.3f}",
             "-r", str(FPS),
             "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "22",
+            "-preset", "medium",
+            "-crf", "18",
             "-pix_fmt", "yuv420p",
             "-c:a", "copy",
             "-movflags", "+faststart",
@@ -886,18 +914,17 @@ def render_thumbnail(
         photo = photo.resize((nw, nh), Image.Resampling.LANCZOS)
         l, t = (nw - W) // 2, (nh - H) // 2
         photo = photo.crop((l, t, l + W, t + H)).convert("RGBA")
-        # Blend photo gently behind dark navy gradient scrim
-        scrim = Image.new("RGBA", (W, H), (3, 20, 48, 175))
-        bg = Image.alpha_composite(photo, scrim)
+        bg = Image.alpha_composite(photo, Image.new("RGBA", (W, H), (3, 20, 48, 175)))
 
-    # Diagonal orange corner ribbons
-    rib = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    rd = ImageDraw.Draw(rib)
-    rd.polygon([(0, 0), (125, 0), (0, 145)], fill=(*ORANGE_DEEP, 235))
-    rd.polygon([(1080, H), (W, 470), (W, H)], fill=(*ORANGE_GLOW, 225))
-    bg = Image.alpha_composite(bg, rib)
+    # 2x supersampled thumbnail shapes (ribbons, ring, orange date tab)
+    hi = Image.new("RGBA", (W * SS, H * SS), (0, 0, 0, 0))
+    rd = ImageDraw.Draw(hi)
+    rd.polygon(_spts([(0, 0), (125, 0), (0, 145)]), fill=(*ORANGE_DEEP, 235))
+    rd.polygon(_spts([(1080, H), (W, 470), (W, H)]), fill=(*ORANGE_GLOW, 225))
+    rd.polygon(_spts([(62, 134), (76, 70), (430, 70), (464, 134)]), fill=(*ORANGE_GLOW, 255))
+    rd.line(_spts([(76, 70), (430, 70)]), fill=(255, 242, 185, 235), width=_s(2))
+    bg = Image.alpha_composite(bg, hi.resize((W, H), Image.Resampling.LANCZOS))
 
-    # Circular avatar medallion on right
     d_av = 380
     cx, cy = 1015, 365
     disc = Image.open(_make_avatar_disc(d_av, work_dir / "thumb_disc.png")).convert("RGBA")
@@ -916,17 +943,19 @@ def render_thumbnail(
         padded = Image.new("RGBA", (d_av, d_av), (0, 0, 0, 0))
         padded.alpha_composite(av, ((d_av - nw) // 2, d_av - nh))
         cm = Image.open(_make_circle_mask(d_av, work_dir / "thumb_cm.png")).convert("L")
-        bg.paste(padded, (cx - d_av // 2, cy - d_av // 2), Image.composite(padded.split()[3], Image.new("L", (d_av, d_av), 0), cm))
+        bg.paste(
+            padded,
+            (cx - d_av // 2, cy - d_av // 2),
+            Image.composite(padded.split()[3], Image.new("L", (d_av, d_av), 0), cm),
+        )
 
-    _draw_gold_circle_ring(bg, cx, cy, d_av // 2 + 2, thickness=10)
-
-    # Angled orange date tag
-    pd = ImageDraw.Draw(bg)
-    pd.polygon([(62, 134), (76, 70), (430, 70), (464, 134)], fill=(*ORANGE_GLOW, 255))
-    pd.line([(76, 70), (430, 70)], fill=(255, 240, 175, 230), width=2)
+    # Crisp 2x supersampled gold ring on top (no blurry glint dot)
+    ring_hi = Image.new("RGBA", (W * SS, H * SS), (0, 0, 0, 0))
+    _draw_crisp_gold_circle_ring(ring_hi, cx, cy, d_av // 2 + 2, thickness=10)
+    bg = Image.alpha_composite(bg, ring_hi.resize((W, H), Image.Resampling.LANCZOS))
 
     base_png = work_dir / "thumb_base.png"
-    bg.convert("RGB").save(base_png)
+    bg.convert("RGB").save(base_png, format="PNG")
 
     wrapped = "\\N".join(_esc_ass(x) for x in _wrap_lines(headline_hi, max_chars=13)[:3])
     ass_text = f"""[Script Info]

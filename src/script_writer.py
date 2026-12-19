@@ -9,13 +9,16 @@ from pydantic import BaseModel, Field
 PRIMARY_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 FALLBACK_MODELS = [PRIMARY_MODEL, "gemini-3.5-flash-lite"]
 
+MIN_NEWS = int(os.getenv("MIN_NEWS", "6"))
+MAX_NEWS = int(os.getenv("MAX_NEWS", "12"))
+
 
 class NewsSegment(BaseModel):
     headline_hi: str = Field(
         description="Short news headline for screen (max 10 words). Keep English words/acronyms/brands in English script."
     )
     narration_tts_hi: str = Field(
-        description="Natural spoken female Hindi anchor script for TTS (60-85 words). Write EVERYTHING in Devanagari script so Hindi TTS pronounces smoothly. No emojis."
+        description="Natural spoken female Hindi anchor script for TTS (45-70 words). Write EVERYTHING in Devanagari script so Hindi TTS pronounces smoothly. No emojis."
     )
     narration_display_hi: str = Field(
         description="EXACT SAME sentences in the exact same order & sentence count as narration_tts_hi (use matching । or . breaks), EXCEPT write English words, acronyms, brands, and common English terms in English (Latin) script for on-screen subtitles."
@@ -46,17 +49,19 @@ class DailyNewsPackage(BaseModel):
         description="Very short punchy headline for thumbnail (3-5 words); keep English words/acronyms in English script."
     )
     ticker_items_hi: List[str] = Field(
-        description="5 concise headline bullets; keep English words/acronyms in English script."
+        description="Concise headline bullets matching the selected stories; keep English words/acronyms in English script."
     )
 
     long_intro_tts_hi: str = Field(
-        description="Warm energetic female Hindi anchor intro for TTS (20-30 words). Pure Devanagari."
+        description="Warm energetic female Hindi anchor intro for TTS (20-30 words). Pure Devanagari. Do not hardcode the number 5."
     )
     long_intro_display_hi: str = Field(
         description="Exact same intro sentence(s) as long_intro_tts_hi, with any English words in English script."
     )
 
-    segments: List[NewsSegment] = Field(description="Exactly 5 top distinct India news stories")
+    segments: List[NewsSegment] = Field(
+        description=f"Between {MIN_NEWS} and {MAX_NEWS} genuinely distinct, important India news stories"
+    )
 
     long_outro_tts_hi: str = Field(
         description="Short female Hindi anchor outro for TTS asking viewers to subscribe (18-25 words). Pure Devanagari."
@@ -95,8 +100,12 @@ def generate_daily_script(candidates: List[Dict]) -> DailyNewsPackage:
 You are a senior female Hindi news anchor and producer for a daily Indian news YouTube channel.
 Today's date (IST): {today_ist}.
 
-From the candidate Indian news items below, select the 5 most important and DISTINCT trending stories (avoid duplicates covering the same event).
-Produce accurate, neutral, engaging scripts strictly based ONLY on the facts in the candidate items—do NOT invent facts, quotes, or numbers.
+From the candidate Indian news items below, select between {MIN_NEWS} and {MAX_NEWS} of the most important, DISTINCT trending stories.
+- Decide the exact count dynamically based on news strength: pick {MIN_NEWS}–8 on a quieter news day, or 9–{MAX_NEWS} when there are plenty of major distinct stories.
+- NEVER pad with weak trivia, gossip, or duplicate articles covering the same event.
+- Keep each story crisp (45–70 words) so even a {MAX_NEWS}-story bulletin stays energetic and watchable.
+- Do NOT hardcode "5 बड़ी खबरें" in the intro—keep the intro accurate to the actual number of stories you selected (or say "आज की सभी बड़ी खबरें").
+- Stick STRICTLY to the facts in the candidate items—do NOT invent facts, quotes, or numbers.
 
 CRITICAL — TWO-TRACK LANGUAGE RULES:
 1. Anchor grammar MUST be natural FEMININE Hindi (e.g., "करती हूँ", "बताती हूँ").
@@ -128,7 +137,10 @@ Candidate news JSON:
                     temperature=0.4,
                 ),
             )
-            return DailyNewsPackage.model_validate_json(response.text)
+            pkg = DailyNewsPackage.model_validate_json(response.text)
+            if len(pkg.segments) > MAX_NEWS:
+                pkg.segments = pkg.segments[:MAX_NEWS]
+            return pkg
         except Exception as e:
             last_err = e
             print(f"[script_writer] Model {model} failed: {e}")

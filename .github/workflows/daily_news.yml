@@ -61,6 +61,8 @@ jobs:
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           YOUTUBE_PRIVACY_STATUS: "private"
           TTS_VOICE: "hi-IN-SwaraNeural"
+          MIN_NEWS: "6"
+          MAX_NEWS: "12"
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         run: python src/main.py
 
