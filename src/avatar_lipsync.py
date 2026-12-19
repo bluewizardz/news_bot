@@ -50,9 +50,7 @@ def _energy_fallback_cues(wav_path: Path, fps: int = 25) -> List[Dict]:
                 m = "C"
             else:
                 m = "D"
-            t0 = idx / fps
-            t1 = (idx + 1) / fps
-            cues.append({"start": t0, "end": t1, "value": m})
+            cues.append({"start": idx / fps, "end": (idx + 1) / fps, "value": m})
             idx += 1
     return cues
 
@@ -104,7 +102,6 @@ def _build_state_cache(avatar_dir: Path) -> Tuple[Tuple[int, int], Dict[Tuple[st
     body = Image.open(body_path).convert("RGBA")
     size = body.size
 
-    # Load mouth shapes with sensible fallbacks for optional shapes
     mouths: Dict[str, Image.Image] = {}
     for key in MOUTH_KEYS:
         p = avatar_dir / f"mouth_{key}.png"
@@ -131,7 +128,10 @@ def _build_state_cache(avatar_dir: Path) -> Tuple[Tuple[int, int], Dict[Tuple[st
                 fb = fallback_map.get(fb, "A")
             mouths[key] = mouths.get(fb, mouths["A"])
 
-    blink_path = avatar_dir / "eyes_blink.png"
+    # Support either blink.png or eyes_blink.png
+    blink_path = avatar_dir / "blink.png"
+    if not blink_path.exists():
+        blink_path = avatar_dir / "eyes_blink.png"
     eyes_blink = _load_layer(blink_path, size) if blink_path.exists() else None
 
     cache: Dict[Tuple[str, bool], bytes] = {}
@@ -171,6 +171,8 @@ def render_avatar_overlay(
     """
     out_mov.parent.mkdir(parents=True, exist_ok=True)
     cues_json = out_mov.with_suffix(".cues.json")
+    err_log = out_mov.with_suffix(".ffmpeg.log")
+
     cues = extract_mouth_cues(wav_path, cues_json)
     (w, h), state_cache = _build_state_cache(avatar_dir)
 
@@ -184,6 +186,8 @@ def render_avatar_overlay(
     cmd = [
         "ffmpeg",
         "-y",
+        "-loglevel",
+        "error",
         "-f",
         "rawvideo",
         "-vcodec",
@@ -204,38 +208,43 @@ def render_avatar_overlay(
         str(out_mov),
     ]
 
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-    cue_idx = 0
-    blink_idx = 0
-    n_cues = len(cues)
-    n_blinks = len(blinks)
+    with err_log.open("wb") as err_f:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=err_f)
+        cue_idx = 0
+        blink_idx = 0
+        n_cues = len(cues)
+        n_blinks = len(blinks)
 
-    try:
-        assert proc.stdin is not None
-        for frame in range(total_frames):
-            t = frame / fps
-            while cue_idx < n_cues and cues[cue_idx]["end"] <= t:
-                cue_idx += 1
-            if cue_idx < n_cues and cues[cue_idx]["start"] <= t < cues[cue_idx]["end"]:
-                mouth = cues[cue_idx]["value"]
-                if mouth not in MOUTH_KEYS:
-                    mouth = "A"
-            else:
-                mouth = "X"
+        try:
+            assert proc.stdin is not None
+            for frame in range(total_frames):
+                t = frame / fps
+                while cue_idx < n_cues and cues[cue_idx]["end"] <= t:
+                    cue_idx += 1
+                if cue_idx < n_cues and cues[cue_idx]["start"] <= t < cues[cue_idx]["end"]:
+                    mouth = cues[cue_idx]["value"]
+                    if mouth not in MOUTH_KEYS:
+                        mouth = "A"
+                else:
+                    mouth = "X"
 
-            while blink_idx < n_blinks and blinks[blink_idx][1] <= t:
-                blink_idx += 1
-            is_blink = (
-                blink_idx < n_blinks
-                and blinks[blink_idx][0] <= t < blinks[blink_idx][1]
-            )
-            proc.stdin.write(state_cache[(mouth, is_blink)])
-        proc.stdin.close()
-    except BrokenPipeError:
-        pass
+                while blink_idx < n_blinks and blinks[blink_idx][1] <= t:
+                    blink_idx += 1
+                is_blink = (
+                    blink_idx < n_blinks
+                    and blinks[blink_idx][0] <= t < blinks[blink_idx][1]
+                )
+                proc.stdin.write(state_cache[(mouth, is_blink)])
+        except BrokenPipeError:
+            pass
+        finally:
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
 
-    _, stderr = proc.communicate()
-    if proc.returncode != 0:
-        raise RuntimeError(f"FFmpeg avatar render failed: {stderr.decode(errors='ignore')[-1000:]}")
+        returncode = proc.wait()
+
+    if returncode != 0:
+        err_text = err_log.read_text(encoding="utf-8", errors="ignore")[-1500:]
+        raise RuntimeError(f"FFmpeg avatar render failed:\n{err_text}")
 
     return out_mov
