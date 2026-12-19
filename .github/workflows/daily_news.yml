@@ -41,8 +41,8 @@ jobs:
 
           curl -sSL -o /tmp/rhubarb.zip \
             "https://github.com/DanielSWolf/rhubarb-lip-sync/releases/download/v1.14.0/Rhubarb-Lip-Sync-1.14.0-Linux.zip"
+          unzip -oq /tmp/rhubarb.zip -d /tmp/rhubarb_extract
           sudo mkdir -p /opt/rhubarb
-          sudo unzip -q /tmp/rhubarb.zip -d /tmp/rhubarb_extract
           sudo cp -r /tmp/rhubarb_extract/Rhubarb-Lip-Sync-1.14.0-Linux/* /opt/rhubarb/
           sudo chmod +x /opt/rhubarb/rhubarb
           sudo ln -sf /opt/rhubarb/rhubarb /usr/local/bin/rhubarb
@@ -71,6 +71,7 @@ jobs:
           name: daily-news-output
           path: output/
           retention-days: 3
+          if-no-files-found: warn
 
       - name: Commit updated seen_news.json
         if: ${{ github.event.inputs.dry_run != 'true' }}
