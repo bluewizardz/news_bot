@@ -1,0 +1,82 @@
+name: Daily Hindi News Video Bot
+
+on:
+  schedule:
+    # 7:00 AM IST = 1:30 AM UTC every day
+    - cron: "30 1 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Render videos only without uploading to YouTube"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install FFmpeg, Noto Devanagari fonts & Rhubarb Lip Sync
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core unzip curl
+          fc-cache -fv
+
+          curl -sSL -o /tmp/rhubarb.zip \
+            "https://github.com/DanielSWolf/rhubarb-lip-sync/releases/download/v1.14.0/Rhubarb-Lip-Sync-1.14.0-Linux.zip"
+          sudo mkdir -p /opt/rhubarb
+          sudo unzip -q /tmp/rhubarb.zip -d /tmp/rhubarb_extract
+          sudo cp -r /tmp/rhubarb_extract/Rhubarb-Lip-Sync-1.14.0-Linux/* /opt/rhubarb/
+          sudo chmod +x /opt/rhubarb/rhubarb
+          sudo ln -sf /opt/rhubarb/rhubarb /usr/local/bin/rhubarb
+          rm -rf /tmp/rhubarb.zip /tmp/rhubarb_extract
+          rhubarb --version
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run daily news pipeline
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_PRIVACY_STATUS: "private"
+          TTS_VOICE: "hi-IN-MadhurNeural"
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: python src/main.py
+
+      - name: Upload generated videos as artifact (preview/backup)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-news-output
+          path: output/
+          retention-days: 3
+
+      - name: Commit updated seen_news.json
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/seen_news.json
+          git diff --cached --quiet || git commit -m "Update seen_news.json [skip ci]"
+          git push
