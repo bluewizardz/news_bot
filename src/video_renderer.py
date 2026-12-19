@@ -1,3 +1,4 @@
+import math
 import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -5,14 +6,15 @@ from PIL import Image, ImageDraw, ImageFilter
 
 BG_MUSIC_PATH = Path("assets/bg_music.mp3")
 AVATAR_DIR = Path("assets/avatar")
-FPS = 25
+FPS = 30
 
-# Modern editorial palette (RGB)
-SLATE_BG_TOP = (15, 23, 42)      # #0F172A
-SLATE_BG_BOT = (9, 13, 24)       # #090D18
-CORAL_ACCENT = (255, 90, 54)     # #FF5A36
-AMBER_ACCENT = (255, 209, 71)    # #FFD147
-CYAN_GLOW = (56, 189, 248)       # #38BDF8
+# Navy + glowing amber-orange broadcast theme (matches reference mockup)
+NAVY_TOP = (3, 24, 56)           # #031838
+NAVY_MID = (7, 45, 97)           # #072D61
+NAVY_BOT = (2, 16, 38)           # #021026
+GOLD_BRIGHT = (255, 191, 46)     # #FFBF2E
+ORANGE_GLOW = (255, 132, 0)      # #FF8400
+ORANGE_DEEP = (232, 102, 0)      # #E86600
 
 
 def _run(cmd: List[str], cwd: Optional[Path] = None) -> None:
@@ -60,14 +62,14 @@ def _wrap_lines(text: str, max_chars: int) -> List[str]:
 
 
 def _chunk_cues(cues: List[Dict], line_chars: int, max_lines: int = 2) -> List[Dict]:
-    """Splits long sentences into punchy timed 1–2 line blocks so big fonts never overflow."""
+    """Splits long sentences into punchy timed blocks (ASS-escaped BEFORE joining with \\N)."""
     out: List[Dict] = []
     for cue in cues:
         lines = _wrap_lines(cue["text"], line_chars)
         if not lines:
             continue
         groups = [lines[i : i + max_lines] for i in range(0, len(lines), max_lines)]
-        group_texts = ["\\N".join(g) for g in groups]
+        group_texts = ["\\N".join(_esc_ass(x) for x in g) for g in groups]
         weights = [max(1, sum(len(x) for x in g)) for g in groups]
         total_w = sum(weights)
         span = max(0.25, cue["end"] - cue["start"])
@@ -79,139 +81,260 @@ def _chunk_cues(cues: List[Dict], line_chars: int, max_lines: int = 2) -> List[D
     return out
 
 
-def _make_modern_bg_png(path: Path, width: int, height: int) -> Path:
-    """Clean modern dark slate background with subtle soft ambient glows."""
+def _add_glow_flare(canvas: Image.Image, cx: int, cy: int, w: int = 220, h: int = 18) -> None:
+    """Adds a crisp golden-white specular flare streak onto glowing border lines."""
+    fl = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    fd = ImageDraw.Draw(fl)
+    fd.ellipse([cx - w // 2, cy - h // 2, cx + w // 2, cy + h // 2], fill=(255, 165, 20, 145))
+    fd.ellipse([cx - w // 4, cy - h // 4, cx + w // 4, cy + h // 4], fill=(255, 240, 180, 230))
+    fl = fl.filter(ImageFilter.GaussianBlur(radius=6))
+    canvas.alpha_composite(fl)
+
+
+def _make_studio_bg(width: int, height: int) -> Image.Image:
+    """Deep navy studio background with subtle radial light, right dot grid & orange corner ribbons."""
     img = Image.new("RGB", (width, height))
     draw = ImageDraw.Draw(img)
     for y in range(height):
         t = y / max(1, height - 1)
-        r = int(SLATE_BG_TOP[0] * (1 - t) + SLATE_BG_BOT[0] * t)
-        g = int(SLATE_BG_TOP[1] * (1 - t) + SLATE_BG_BOT[1] * t)
-        b = int(SLATE_BG_TOP[2] * (1 - t) + SLATE_BG_BOT[2] * t)
-        draw.line([(0, y), (width, y)], fill=(r, g, b))
+        if t < 0.45:
+            u = t / 0.45
+            c = tuple(int(NAVY_TOP[i] * (1 - u) + NAVY_MID[i] * u) for i in range(3))
+        else:
+            u = (t - 0.45) / 0.55
+            c = tuple(int(NAVY_MID[i] * (1 - u) + NAVY_BOT[i] * u) for i in range(3))
+        draw.line([(0, y), (width, y)], fill=c)
 
+    rgba = img.convert("RGBA")
+
+    # Soft blue ambient glow behind avatar area
     glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
-    gd.ellipse((-width // 5, -height // 4, int(width * 0.55), int(height * 0.65)), fill=(*CYAN_GLOW, 30))
-    gd.ellipse((int(width * 0.52), int(height * 0.25), int(width * 1.2), int(height * 1.15)), fill=(*CORAL_ACCENT, 26))
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=90))
-    img = Image.alpha_composite(img.convert("RGBA"), glow).convert("RGB")
-    img.save(path, quality=94)
-    return path
+    if width > height:
+        gd.ellipse((1250, 100, 1980, 820), fill=(18, 86, 175, 95))
+        gd.ellipse((0, 0, 560, 420), fill=(255, 130, 0, 55))
+    else:
+        gd.ellipse((160, 620, 920, 1320), fill=(18, 86, 175, 95))
+        gd.ellipse((-80, -80, 420, 320), fill=(255, 130, 0, 50))
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=85))
+    rgba = Image.alpha_composite(rgba, glow)
+
+    # Subtle halftone dot-matrix texture behind avatar side (modern digital world-map vibe)
+    dots = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    dd = ImageDraw.Draw(dots)
+    step = 18
+    if width > height:
+        x0, x1, y0, y1 = 1260, 1920, 120, 740
+        cx, cy = 1600, 430
+    else:
+        x0, x1, y0, y1 = 40, 1040, 700, 1220
+        cx, cy = 540, 950
+    for y in range(y0, y1, step):
+        for x in range(x0, x1, step):
+            dist = math.hypot((x - cx) / 360.0, (y - cy) / 300.0)
+            if dist < 1.15:
+                alpha = int(48 * max(0.0, 1.0 - dist / 1.15))
+                if alpha > 4:
+                    dd.ellipse([x - 2, y - 2, x + 2, y + 2], fill=(90, 165, 255, alpha))
+    rgba = Image.alpha_composite(rgba, dots)
+
+    # Diagonal orange-amber corner ribbons (top-left & bottom-right)
+    rib = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    rd = ImageDraw.Draw(rib)
+    if width > height:
+        rd.polygon([(0, 0), (140, 0), (0, 165)], fill=(*ORANGE_DEEP, 235))
+        rd.polygon([(140, 0), (220, 0), (0, 260), (0, 165)], fill=(*ORANGE_GLOW, 210))
+        rd.polygon([(220, 0), (242, 0), (0, 286), (0, 260)], fill=(*GOLD_BRIGHT, 140))
+
+        rd.polygon([(1650, 1080), (1920, 760), (1920, 860), (1735, 1080)], fill=(*ORANGE_GLOW, 215))
+        rd.polygon([(1735, 1080), (1920, 860), (1920, 1080)], fill=(*ORANGE_DEEP, 235))
+        rd.polygon([(1560, 1080), (1920, 650), (1920, 710), (1610, 1080)], fill=(*GOLD_BRIGHT, 130))
+    else:
+        rd.polygon([(0, 0), (185, 0), (0, 195)], fill=(*ORANGE_DEEP, 230))
+        rd.polygon([(185, 0), (255, 0), (0, 270), (0, 195)], fill=(*ORANGE_GLOW, 200))
+        rd.polygon([(780, 1920), (1080, 1580), (1080, 1660), (850, 1920)], fill=(*ORANGE_GLOW, 205))
+        rd.polygon([(850, 1920), (1080, 1660), (1080, 1920)], fill=(*ORANGE_DEEP, 225))
+    rgba = Image.alpha_composite(rgba, rib)
+    return rgba
 
 
-def _make_long_chrome_png(path: Path) -> Path:
-    """Transparent modern floating pill UI layer for 16:9 (rounded cards, dot, soft avatar glow)."""
+def _make_circle_mask(diameter: int, out_png: Path) -> Path:
+    """Anti-aliased grayscale circular mask for clean avatar clipping."""
+    hi = diameter * 2
+    m = Image.new("L", (hi, hi), 0)
+    ImageDraw.Draw(m).ellipse([2, 2, hi - 3, hi - 3], fill=255)
+    m = m.resize((diameter, diameter), Image.Resampling.LANCZOS)
+    m.save(out_png)
+    return out_png
+
+
+def _make_avatar_disc(diameter: int, out_png: Path) -> Path:
+    """Solid dark-blue radial vignette disc placed cleanly behind the circular avatar."""
+    hi = diameter * 2
+    disc = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    d = ImageDraw.Draw(disc)
+    cx = cy = hi // 2
+    for step in range(40, 0, -1):
+        frac = step / 40.0
+        r = int((hi // 2 - 2) * frac)
+        col = (
+            int(2 + 12 * (1 - frac)),
+            int(24 + 42 * (1 - frac)),
+            int(58 + 68 * (1 - frac)),
+            255,
+        )
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=col)
+    disc = disc.resize((diameter, diameter), Image.Resampling.LANCZOS)
+    disc.save(out_png)
+    return out_png
+
+
+def _draw_gold_rounded_border(canvas: Image.Image, box: List[int], radius: int, width: int = 3) -> None:
+    glow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(glow).rounded_rectangle(box, radius=radius, outline=(*ORANGE_GLOW, 175), width=width + 5)
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=6))
+    canvas.alpha_composite(glow)
+    ImageDraw.Draw(canvas).rounded_rectangle(box, radius=radius, outline=(*GOLD_BRIGHT, 255), width=width)
+
+
+def _draw_gold_circle_ring(canvas: Image.Image, cx: int, cy: int, r: int, thickness: int = 11) -> None:
+    box = [cx - r, cy - r, cx + r, cy + r]
+    glow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(glow).ellipse(box, outline=(*ORANGE_GLOW, 195), width=thickness + 10)
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=9))
+    canvas.alpha_composite(glow)
+
+    ImageDraw.Draw(canvas).ellipse(box, outline=(*ORANGE_GLOW, 255), width=thickness)
+    inner_box = [cx - r + 2, cy - r + 2, cx + r - 2, cy + r - 2]
+    ImageDraw.Draw(canvas).ellipse(inner_box, outline=(*GOLD_BRIGHT, 255), width=max(3, thickness // 2))
+
+    # Bright glint on top-right edge of circle ring (matches mockup)
+    gx = int(cx + r * math.cos(math.radians(-42)))
+    gy = int(cy + r * math.sin(math.radians(-42)))
+    _add_glow_flare(canvas, gx, gy, w=68, h=22)
+
+
+def _make_long_chrome_over(out_png: Path) -> Path:
     W, H = 1920, 1080
     ui = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(ui)
 
-    # Soft glow behind bottom-right avatar so character stands out from any photo
-    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
-    gd.ellipse((1365, 360, 1980, 1120), fill=(15, 23, 42, 165))
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=55))
-    ui = Image.alpha_composite(ui, glow)
+    # Top connecting glowing horizontal line
+    d.line([(708, 62), (1532, 62)], fill=(*GOLD_BRIGHT, 200), width=2)
+
+    # Top-left pill (Brand + Date)
+    d.rounded_rectangle([72, 28, 708, 96], radius=34, fill=(3, 25, 59, 240))
+    _draw_gold_rounded_border(ui, [72, 28, 708, 96], radius=34, width=3)
     d = ImageDraw.Draw(ui)
+    d.ellipse([100, 45, 134, 79], fill=(*ORANGE_GLOW, 255))
 
-    # Top-left modern floating brand pill
-    d.rounded_rectangle([58, 26, 670, 96], radius=35, fill=(15, 23, 42, 215), outline=(255, 255, 255, 38), width=2)
-    # Coral live-style indicator dot
-    d.ellipse([86, 48, 112, 74], fill=(*CORAL_ACCENT, 255))
+    # Top-right source credit pill
+    d.rounded_rectangle([1532, 28, 1868, 96], radius=34, fill=(4, 24, 54, 215), outline=(165, 200, 235, 165), width=2)
 
-    # Story headline glass pill under the photo window
-    d.rounded_rectangle([58, 748, 1384, 838], radius=22, fill=(15, 23, 42, 224), outline=(255, 255, 255, 35), width=2)
-    # Coral vertical accent bar inside pill
-    d.rounded_rectangle([74, 764, 86, 822], radius=6, fill=(*CORAL_ACCENT, 255))
+    # Main photo card border glow (matches photo slot x=74..1326, y=126..704)
+    _draw_gold_rounded_border(ui, [74, 126, 1326, 704], radius=28, width=4)
 
-    ui.save(path)
-    return path
+    # Circular avatar gold glowing ring (center 1625, 445, r=226)
+    _draw_gold_circle_ring(ui, cx=1625, cy=445, r=226, thickness=12)
+
+    # Bottom wide dark-navy subtitle panel (x=58..1862, y=792..1030)
+    d = ImageDraw.Draw(ui)
+    d.rounded_rectangle([58, 792, 1862, 1030], radius=28, fill=(2, 21, 48, 242))
+    _draw_gold_rounded_border(ui, [58, 792, 1862, 1030], radius=28, width=3)
+
+    # Angled orange-amber trapezoid tab on top-left lip (y=732..798)
+    d = ImageDraw.Draw(ui)
+    tab_poly = [(62, 798), (76, 738), (470, 738), (508, 798)]
+    # Subtle glow behind tab
+    tg = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(tg).polygon(tab_poly, fill=(*ORANGE_GLOW, 160))
+    tg = tg.filter(ImageFilter.GaussianBlur(radius=6))
+    ui.alpha_composite(tg)
+    d = ImageDraw.Draw(ui)
+    d.polygon(tab_poly, fill=(*ORANGE_GLOW, 255))
+    # Bright top amber sheen
+    d.polygon([(76, 738), (470, 738), (484, 760), (70, 760)], fill=(*GOLD_BRIGHT, 175))
+    d.line([(76, 738), (470, 738)], fill=(255, 240, 175, 230), width=2)
+
+    # Two specular lens flares on subtitle box gold border (exact mockup accent)
+    _add_glow_flare(ui, 1695, 792, w=230, h=16)
+    _add_glow_flare(ui, 315, 1030, w=250, h=16)
+
+    ui.save(out_png)
+    return out_png
 
 
-def _make_short_chrome_png(path: Path) -> Path:
-    """Transparent modern floating pill UI layer for 9:16 Shorts."""
+def _make_short_chrome_over(out_png: Path) -> Path:
     W, H = 1080, 1920
     ui = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-
-    # Subtle top & bottom gradient scrims for effortless text legibility
-    scrim = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(scrim)
-    for y in range(420):
-        alpha = int(205 * (1 - y / 420) ** 1.3)
-        sd.line([(0, y), (W, y)], fill=(9, 13, 24, alpha))
-    for y in range(1180, H):
-        alpha = int(190 * ((y - 1180) / (H - 1180)) ** 1.2)
-        sd.line([(0, y), (W, y)], fill=(9, 13, 24, alpha))
-    ui = Image.alpha_composite(ui, scrim)
     d = ImageDraw.Draw(ui)
 
-    # Top centered rounded pill tag
-    d.rounded_rectangle([240, 48, 840, 118], radius=35, fill=(15, 23, 42, 215), outline=(255, 255, 255, 42), width=2)
-    d.ellipse([272, 70, 298, 96], fill=(*CORAL_ACCENT, 255))
+    # Top pill (Brand + Date)
+    d.rounded_rectangle([150, 48, 930, 118], radius=35, fill=(3, 25, 59, 240))
+    _draw_gold_rounded_border(ui, [150, 48, 930, 118], radius=35, width=3)
+    d = ImageDraw.Draw(ui)
+    d.ellipse([182, 66, 216, 100], fill=(*ORANGE_GLOW, 255))
 
-    ui.save(path)
-    return path
+    # Photo card glowing gold border (x=56..1024, y=194..724)
+    _draw_gold_rounded_border(ui, [56, 194, 1024, 724], radius=28, width=4)
+
+    # Centered circular avatar ring (cx=540, cy=946, r=184)
+    _draw_gold_circle_ring(ui, cx=540, cy=946, r=184, thickness=11)
+
+    # Bottom dark-navy subtitle panel (keeps bottom ~290px free for YouTube Shorts UI!)
+    d = ImageDraw.Draw(ui)
+    d.rounded_rectangle([54, 1228, 1026, 1630], radius=28, fill=(2, 21, 48, 242))
+    _draw_gold_rounded_border(ui, [54, 1228, 1026, 1630], radius=28, width=3)
+
+    # Angled orange tab on top-left lip
+    tab_poly = [(58, 1234), (72, 1172), (465, 1172), (502, 1234)]
+    d = ImageDraw.Draw(ui)
+    d.polygon(tab_poly, fill=(*ORANGE_GLOW, 255))
+    d.polygon([(72, 1172), (465, 1172), (478, 1196), (66, 1196)], fill=(*GOLD_BRIGHT, 175))
+    d.line([(72, 1172), (465, 1172)], fill=(255, 240, 175, 230), width=2)
+
+    _add_glow_flare(ui, 870, 1228, w=200, h=14)
+    _add_glow_flare(ui, 260, 1630, w=210, h=14)
+
+    ui.save(out_png)
+    return out_png
 
 
-def _compose_rounded_photo_canvas(
-    src_path: Path,
-    out_jpg: Path,
-    width: int,
-    height: int,
-    framed: bool = False,
-) -> Path:
-    """Modern editorial card: blurred dark slate photo backdrop + rounded uncropped photo."""
+def _compose_photo_in_studio(src_path: Path, out_jpg: Path, width: int, height: int) -> Path:
+    """Places photo cleanly inside the rounded gold-border card slot over the studio background."""
+    canvas = _make_studio_bg(width, height)
+    if width > height:
+        bx, by, bw, bh = 74, 126, 1252, 578
+    else:
+        bx, by, bw, bh = 56, 194, 968, 530
+
     with Image.open(src_path) as raw:
         img = raw.convert("RGB")
 
-    # 1. Atmospheric blurred full-bleed backdrop
-    bg_ratio = max(width / img.width, height / img.height)
-    bg_w, bg_h = int(img.width * bg_ratio), int(img.height * bg_ratio)
-    bg = img.resize((bg_w, bg_h), Image.Resampling.LANCZOS)
-    bx, by = (bg_w - width) // 2, (bg_h - height) // 2
-    bg = bg.crop((bx, by, bx + width, by + height)).filter(ImageFilter.GaussianBlur(radius=30)).convert("RGBA")
-    tint = Image.new("RGBA", (width, height), (9, 13, 24, 155))
-    canvas = Image.alpha_composite(bg, tint)
-
-    # 2. Safe rounded photo card area
-    if width > height:
-        box_x0, box_y0 = 58, 116
-        box_w, box_h = 1326, 610
+    # Smart fit: landscape photos fill the frame nicely; tall portrait photos get blurred backdrop so faces never crop!
+    src_ratio = img.width / max(1, img.height)
+    box_ratio = bw / bh
+    if 0.62 <= src_ratio / box_ratio <= 1.65:
+        r = max(bw / img.width, bh / img.height)
+        nw, nh = int(img.width * r), int(img.height * r)
+        card = img.resize((nw, nh), Image.Resampling.LANCZOS)
+        left, top = (nw - bw) // 2, (nh - bh) // 2
+        card = card.crop((left, top, left + bw, top + bh)).convert("RGBA")
     else:
-        box_x0, box_y0 = 56, 398
-        box_w, box_h = 968, 612
+        bg_r = max(bw / img.width, bh / img.height)
+        bg = img.resize((int(img.width * bg_r), int(img.height * bg_r)), Image.Resampling.LANCZOS)
+        l, t = (bg.width - bw) // 2, (bg.height - bh) // 2
+        card = bg.crop((l, t, l + bw, t + bh)).filter(ImageFilter.GaussianBlur(radius=24)).convert("RGBA")
+        card = Image.alpha_composite(card, Image.new("RGBA", (bw, bh), (3, 18, 42, 130)))
+        fg_r = min(bw / img.width, bh / img.height)
+        fw, fh = max(2, int(img.width * fg_r)), max(2, int(img.height * fg_r))
+        fg = img.resize((fw, fh), Image.Resampling.LANCZOS).convert("RGBA")
+        card.alpha_composite(fg, ((bw - fw) // 2, (bh - fh) // 2))
 
-    fg_ratio = min(box_w / img.width, box_h / img.height)
-    fg_w = max(2, int(img.width * fg_ratio))
-    fg_h = max(2, int(img.height * fg_ratio))
-    fg = img.resize((fg_w, fg_h), Image.Resampling.LANCZOS).convert("RGBA")
-
-    px = box_x0 + (box_w - fg_w) // 2
-    py = box_y0 + (box_h - fg_h) // 2
-    radius = 28
-
-    # Soft shadow behind rounded card
-    shadow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    shd = ImageDraw.Draw(shadow)
-    shd.rounded_rectangle([px - 4, py + 12, px + fg_w + 4, py + fg_h + 24], radius=radius, fill=(0, 0, 0, 145))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=18))
-    canvas = Image.alpha_composite(canvas, shadow)
-
-    # Thin modern outline (amber/gold accent border for cited news article photos)
-    pad = 5 if framed else 2
-    stroke = (*AMBER_ACCENT, 235) if framed else (255, 255, 255, 110)
-    od = ImageDraw.Draw(canvas)
-    od.rounded_rectangle(
-        [px - pad, py - pad, px + fg_w + pad, py + fg_h + pad],
-        radius=radius + pad,
-        fill=stroke,
-    )
-
-    # Rounded mask for sharp photo
-    mask = Image.new("L", (fg_w, fg_h), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, fg_w - 1, fg_h - 1], radius=radius, fill=255)
-    canvas.paste(fg, (px, py), mask)
-
+    # Crisp rounded corner mask (border glow is overlaid cleanly on chrome_over.png)
+    mask = Image.new("L", (bw, bh), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, bw - 1, bh - 1], radius=28, fill=255)
+    canvas.paste(card, (bx, by), mask)
     canvas.convert("RGB").save(out_jpg, quality=94)
     return out_jpg
 
@@ -225,64 +348,64 @@ def _make_headline_card_png(
     height: int,
     work_dir: Path,
 ) -> Path:
-    base_jpg = work_dir / f"hc_base_{out_jpg.stem}.jpg"
-    _make_modern_bg_png(base_jpg, width, height)
-    bg = Image.open(base_jpg).convert("RGBA")
-    d = ImageDraw.Draw(bg)
+    canvas = _make_studio_bg(width, height)
+    d = ImageDraw.Draw(canvas)
 
     if width > height:
-        # Rounded modern glass card in the left visual zone
-        d.rounded_rectangle([58, 116, 1384, 726], radius=32, fill=(17, 25, 44, 218), outline=(255, 255, 255, 45), width=2)
-        d.rounded_rectangle([108, 168, 368, 240], radius=36, fill=(*CORAL_ACCENT, 255))
-        bg.convert("RGB").save(base_jpg, quality=94)
+        bx, by, bw, bh = 74, 126, 1252, 578
+        d.rounded_rectangle([bx, by, bx + bw, by + bh], radius=28, fill=(4, 24, 58, 228))
+        d.rounded_rectangle([120, 174, 385, 242], radius=34, fill=(*ORANGE_GLOW, 255))
+        base_jpg = work_dir / f"hc_base_{out_jpg.stem}.jpg"
+        canvas.convert("RGB").save(base_jpg, quality=94)
 
-        wrapped = "\\N".join(_wrap_lines(_esc_ass(headline), max_chars=21)[:3])
+        wrapped = "\\N".join(_esc_ass(x) for x in _wrap_lines(headline, max_chars=23)[:3])
         ass_body = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
 PlayResY: {height}
-WrapStyle: 0
+WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Kicker,Noto Sans Devanagari,42,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,60,60,0,1
-Style: Head,Noto Sans Devanagari,88,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,2,7,108,560,0,1
-Style: Src,Noto Sans Devanagari,40,&H00E1D5CB,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,7,108,560,0,1
+Style: Kicker,Noto Sans Devanagari,38,&H00281404,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,60,60,0,1
+Style: Head,Noto Sans Devanagari,74,&H00FFFFFF,&H00FFFFFF,&H001A0A01,&H35000000,1,0,0,0,100,100,0,0,1,2,3,7,120,620,0,1
+Style: Src,Noto Sans Devanagari,34,&H0047D1FF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,7,120,620,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 1,0:00:00.00,0:00:05.00,Kicker,,0,0,0,,{{\\pos(238,205)}}बड़ी खबर
-Dialogue: 1,0:00:00.00,0:00:05.00,Head,,0,0,0,,{{\\pos(108,295)}}{wrapped}
-Dialogue: 1,0:00:00.00,0:00:05.00,Src,,0,0,0,,{{\\pos(108,632)}}{_esc_ass(source_name)}   •   {_esc_ass(date_hi)}
+Dialogue: 1,0:00:00.00,0:00:05.00,Kicker,,0,0,0,,{{\\pos(252,208)}}बड़ी खबर
+Dialogue: 1,0:00:00.00,0:00:05.00,Head,,0,0,0,,{{\\pos(120,282)}}{wrapped}
+Dialogue: 1,0:00:00.00,0:00:05.00,Src,,0,0,0,,{{\\pos(120,618)}}{_esc_ass(source_name)}   •   {_esc_ass(date_hi)}
 """
     else:
-        d.rounded_rectangle([56, 398, 1024, 1010], radius=32, fill=(17, 25, 44, 224), outline=(255, 255, 255, 48), width=2)
-        d.rounded_rectangle([395, 448, 685, 522], radius=37, fill=(*CORAL_ACCENT, 255))
-        bg.convert("RGB").save(base_jpg, quality=94)
+        bx, by, bw, bh = 56, 194, 968, 530
+        d.rounded_rectangle([bx, by, bx + bw, by + bh], radius=28, fill=(4, 24, 58, 228))
+        d.rounded_rectangle([395, 236, 685, 302], radius=33, fill=(*ORANGE_GLOW, 255))
+        base_jpg = work_dir / f"hc_base_{out_jpg.stem}.jpg"
+        canvas.convert("RGB").save(base_jpg, quality=94)
 
-        wrapped = "\\N".join(_wrap_lines(_esc_ass(headline), max_chars=18)[:3])
+        wrapped = "\\N".join(_esc_ass(x) for x in _wrap_lines(headline, max_chars=20)[:3])
         ass_body = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
 PlayResY: {height}
-WrapStyle: 0
+WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Kicker,Noto Sans Devanagari,42,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,60,60,0,1
-Style: Head,Noto Sans Devanagari,78,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,2,5,90,90,0,1
-Style: Src,Noto Sans Devanagari,38,&H00E1D5CB,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,90,90,0,1
+Style: Kicker,Noto Sans Devanagari,38,&H00281404,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,60,60,0,1
+Style: Head,Noto Sans Devanagari,64,&H00FFFFFF,&H00FFFFFF,&H001A0A01,&H35000000,1,0,0,0,100,100,0,0,1,2,3,5,90,90,0,1
+Style: Src,Noto Sans Devanagari,32,&H0047D1FF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,90,90,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 1,0:00:00.00,0:00:05.00,Kicker,,0,0,0,,{{\\pos(540,486)}}बड़ी खबर
-Dialogue: 1,0:00:00.00,0:00:05.00,Head,,0,0,0,,{{\\pos(540,705)}}{wrapped}
-Dialogue: 1,0:00:00.00,0:00:05.00,Src,,0,0,0,,{{\\pos(540,938)}}{_esc_ass(source_name)}
+Dialogue: 1,0:00:00.00,0:00:05.00,Kicker,,0,0,0,,{{\\pos(540,269)}}बड़ी खबर
+Dialogue: 1,0:00:00.00,0:00:05.00,Head,,0,0,0,,{{\\pos(540,468)}}{wrapped}
+Dialogue: 1,0:00:00.00,0:00:05.00,Src,,0,0,0,,{{\\pos(540,656)}}{_esc_ass(source_name)}
 """
 
     ass_name = f"hc_{out_jpg.stem}.ass"
     (work_dir / ass_name).write_text(ass_body, encoding="utf-8")
-
     _run(
         [
             "ffmpeg",
@@ -312,12 +435,15 @@ def _make_bg_part(
     work_dir: Path,
 ) -> Path:
     duration = max(0.5, duration)
-    frames = max(1, int(round(duration * FPS)))
+    fade_in = min(0.32, duration * 0.25)
+    fade_out_d = min(0.20, duration * 0.20)
+    fade_out_st = max(fade_in, duration - fade_out_d)
+    fade_vf = f"fade=t=in:st=0:d={fade_in:.2f},fade=t=out:st={fade_out_st:.2f}:d={fade_out_d:.2f}"
 
     if asset and asset["type"] == "video":
         vf = (
             f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-            f"crop={width}:{height},fps={FPS},setsar=1,format=yuv420p"
+            f"crop={width}:{height},fps={FPS},{fade_vf},setsar=1,format=yuv420p"
         )
         _run(
             [
@@ -337,70 +463,56 @@ def _make_bg_part(
                 "-preset",
                 "veryfast",
                 "-crf",
-                "23",
+                "22",
                 "-video_track_timescale",
-                "12800",
+                "15360",
                 str(out_mp4),
             ]
         )
         return out_mp4
 
     if asset and asset["type"] in ("image", "article_image"):
-        framed_jpg = work_dir / f"tvframe_{out_mp4.stem}.jpg"
-        img_path = _compose_rounded_photo_canvas(
-            asset["path"],
-            framed_jpg,
-            width,
-            height,
-            framed=(asset["type"] == "article_image"),
+        img_path = _compose_photo_in_studio(
+            asset["path"], work_dir / f"studio_{out_mp4.stem}.jpg", width, height
         )
-        zoom_step, zoom_max = 0.0003, 1.04
     elif asset and asset["type"] == "headline_card":
-        hc_jpg = work_dir / f"hc_{out_mp4.stem}.jpg"
         img_path = _make_headline_card_png(
             asset["headline"],
             asset.get("source_name", "मुख्य समाचार"),
             date_hi,
-            hc_jpg,
+            work_dir / f"hc_{out_mp4.stem}.jpg",
             width,
             height,
             work_dir,
         )
-        zoom_step, zoom_max = 0.00014, 1.025
     else:
         img_path = work_dir / f"fallback_{width}x{height}.jpg"
         if not img_path.exists():
-            _make_modern_bg_png(img_path, width, height)
-        zoom_step, zoom_max = 0.0002, 1.04
+            _make_studio_bg(width, height).convert("RGB").save(img_path, quality=94)
 
-    vf = (
-        f"scale={width}:{height},"
-        f"zoompan=z='min(zoom+{zoom_step},{zoom_max})':"
-        f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-        f"d={frames}:s={width}x{height}:fps={FPS},"
-        f"setsar=1,format=yuv420p"
-    )
     _run(
         [
             "ffmpeg",
             "-y",
             "-loop",
             "1",
+            "-framerate",
+            str(FPS),
             "-i",
             str(img_path),
             "-t",
             f"{duration:.3f}",
             "-vf",
-            vf,
+            f"scale={width}:{height},{fade_vf},setsar=1,format=yuv420p",
             "-an",
             "-c:v",
             "libx264",
             "-preset",
             "veryfast",
             "-crf",
-            "23",
+            "22",
             "-video_track_timescale",
-            "12800",
+            "15360",
             str(out_mp4),
         ]
     )
@@ -408,10 +520,7 @@ def _make_bg_part(
 
 
 def _concat_files(paths: List[Path], list_file: Path, out_file: Path, extra_args: List[str]) -> Path:
-    lines = []
-    for p in paths:
-        safe = str(p.resolve()).replace("'", "'\\''")
-        lines.append(f"file '{safe}'\n")
+    lines = [f"file '{str(p.resolve()).replace(chr(39), chr(39)+chr(92)+chr(39)+chr(39))}'\n" for p in paths]
     list_file.write_text("".join(lines), encoding="utf-8")
     _run(
         [
@@ -470,11 +579,11 @@ def _write_long_ass(
     ass_path: Path,
     total_dur: float,
     date_hi: str,
-    headlines: List[Tuple[float, float, str]],
+    tab_labels: List[Tuple[float, float, str]],
     subtitles: List[Dict],
     credit_badges: List[Tuple[float, float, str]],
 ) -> Path:
-    # BorderStyle=3 uses OutlineColour as a sleek semi-transparent dark slate box
+    # BorderStyle=1 => zero subtitle background box; sits inside the glowing navy panel
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920
@@ -484,10 +593,10 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Brand,Noto Sans Devanagari,36,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,4,132,20,0,1
-Style: Credit,Noto Sans Devanagari,28,&H00E1D5CB,&H00FFFFFF,&H482A170F,&H482A170F,1,0,0,0,100,100,0,0,3,8,0,6,20,58,0,1
-Style: Headline,Noto Sans Devanagari,46,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,1,4,106,560,0,1
-Style: Sub,Noto Sans Devanagari,58,&H00FFFFFF,&H0047D1FF,&H382A170F,&H382A170F,1,0,0,0,100,100,0,0,3,10,0,2,62,540,48,1
+Style: Brand,Noto Sans Devanagari,36,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,4,148,20,0,1
+Style: Credit,Noto Sans Devanagari,24,&H00F2F5FA,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,20,20,0,1
+Style: Tab,Noto Sans Devanagari,36,&H00281404,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,20,20,0,1
+Style: Sub,Noto Sans Devanagari,66,&H00FFFFFF,&H0047D1FF,&H001A0A01,&H35000000,1,0,0,0,100,100,0,0,1,3,0,5,90,90,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -495,28 +604,31 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     lines = [header]
     end_all = _fmt_ass_time(total_dur)
 
-    brand_text = f"दैनिक भारत   •   {_esc_ass(date_hi)}"
-    lines.append(f"Dialogue: 2,0:00:00.00,{end_all},Brand,,0,0,0,,{{\\pos(130,61)}}{brand_text}\n")
+    brand_text = f"दैनिक भारत  •  {_esc_ass(date_hi)}"
+    lines.append(f"Dialogue: 2,0:00:00.00,{end_all},Brand,,0,0,0,,{{\\pos(150,62)}}{brand_text}\n")
 
     for t0, t1, credit in credit_badges:
         if credit:
+            c = _esc_ass(credit)[:30]
+            sz = "\\fs20" if len(c) > 22 else ""
             lines.append(
                 f"Dialogue: 2,{_fmt_ass_time(t0)},{_fmt_ass_time(t1)},Credit,,0,0,0,,"
-                f"{{\\pos(1862,61)}}{_esc_ass(credit)}\n"
+                f"{{\\pos(1700,62){sz}}}{c}\n"
             )
 
-    for t0, t1, head in headlines:
-        clean_h = _esc_ass(head)
-        size_tag = "\\fs38" if len(clean_h) > 48 else ""
+    for t0, t1, label in tab_labels:
+        lbl = _esc_ass(label)[:24]
+        sz = "\\fs28" if len(lbl) > 16 else ""
         lines.append(
-            f"Dialogue: 2,{_fmt_ass_time(t0)},{_fmt_ass_time(t1)},Headline,,0,0,0,,"
-            f"{{\\pos(106,793){size_tag}}}{clean_h}\n"
+            f"Dialogue: 2,{_fmt_ass_time(t0)},{_fmt_ass_time(t1)},Tab,,0,0,0,,"
+            f"{{\\pos(278,768){sz}}}{lbl}\n"
         )
 
-    for chunk in _chunk_cues(subtitles, line_chars=34, max_lines=2):
+    # Centered inside x=58..1862, y=792..1030 — zero overlap with photo or orange tab!
+    for chunk in _chunk_cues(subtitles, line_chars=44, max_lines=2):
         lines.append(
             f"Dialogue: 3,{_fmt_ass_time(chunk['start'])},{_fmt_ass_time(chunk['end'])},Sub,,0,0,0,,"
-            f"{_esc_ass(chunk['text'])}\n"
+            f"{{\\pos(960,912)\\xshad-2\\yshad-3}}{chunk['text']}\n"
         )
 
     ass_path.write_text("".join(lines), encoding="utf-8")
@@ -526,8 +638,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 def _write_short_ass(
     ass_path: Path,
     total_dur: float,
-    top_headline: str,
     date_hi: str,
+    tab_label: str,
     subtitles: List[Dict],
     credit_badges: List[Tuple[float, float, str]],
 ) -> Path:
@@ -540,10 +652,10 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: TopTag,Noto Sans Devanagari,36,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,60,60,0,1
-Style: TopHead,Noto Sans Devanagari,70,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,3,5,64,64,0,1
-Style: Credit,Noto Sans Devanagari,28,&H00E1D5CB,&H00FFFFFF,&H482A170F,&H482A170F,1,0,0,0,100,100,0,0,3,6,0,5,40,40,0,1
-Style: Sub,Noto Sans Devanagari,74,&H0047D1FF,&H00FFFFFF,&H382A170F,&H382A170F,1,0,0,0,100,100,0,0,3,11,0,5,64,64,0,1
+Style: Brand,Noto Sans Devanagari,36,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,40,40,0,1
+Style: Credit,Noto Sans Devanagari,26,&H00E1D5CB,&H00FFFFFF,&H00090D18,&H33000000,1,0,0,0,100,100,0,0,1,2,1,5,40,40,0,1
+Style: Tab,Noto Sans Devanagari,34,&H00281404,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,20,20,0,1
+Style: Sub,Noto Sans Devanagari,64,&H00FFFFFF,&H0047D1FF,&H001A0A01,&H35000000,1,0,0,0,100,100,0,0,1,3,0,5,80,80,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -551,28 +663,25 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     lines = [header]
     end_all = _fmt_ass_time(total_dur)
 
-    tag_text = f"आज की खबरें   •   {_esc_ass(date_hi)}"
-    lines.append(f"Dialogue: 2,0:00:00.00,{end_all},TopTag,,0,0,0,,{{\\pos(560,83)}}{tag_text}\n")
-
-    head_lines = _wrap_lines(_esc_ass(top_headline), max_chars=19)[:2]
-    head_text = "\\N".join(head_lines)
-    size_tag = "\\fs58" if len(top_headline) > 30 else ""
-    lines.append(
-        f"Dialogue: 2,0:00:00.00,{end_all},TopHead,,0,0,0,,"
-        f"{{\\pos(540,228){size_tag}}}{head_text}\n"
-    )
+    brand_text = f"दैनिक भारत  •  {_esc_ass(date_hi)}"
+    lines.append(f"Dialogue: 2,0:00:00.00,{end_all},Brand,,0,0,0,,{{\\pos(562,83)}}{brand_text}\n")
 
     for t0, t1, credit in credit_badges:
         if credit:
             lines.append(
                 f"Dialogue: 2,{_fmt_ass_time(t0)},{_fmt_ass_time(t1)},Credit,,0,0,0,,"
-                f"{{\\pos(540,360)}}{_esc_ass(credit)}\n"
+                f"{{\\pos(540,156)}}{_esc_ass(credit)[:34]}\n"
             )
 
-    for chunk in _chunk_cues(subtitles, line_chars=18, max_lines=2):
+    lines.append(
+        f"Dialogue: 2,0:00:00.00,{end_all},Tab,,0,0,0,,{{\\pos(274,1203)}}{_esc_ass(tab_label)[:22]}\n"
+    )
+
+    # Centered inside bottom dark-navy panel (y=1228..1630)
+    for chunk in _chunk_cues(subtitles, line_chars=23, max_lines=3):
         lines.append(
             f"Dialogue: 3,{_fmt_ass_time(chunk['start'])},{_fmt_ass_time(chunk['end'])},Sub,,0,0,0,,"
-            f"{{\\pos(540,1158)}}{_esc_ass(chunk['text'])}\n"
+            f"{{\\pos(540,1430)\\xshad-2\\yshad-3}}{chunk['text']}\n"
         )
 
     ass_path.write_text("".join(lines), encoding="utf-8")
@@ -582,7 +691,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 def render_long_bulletin(
     segments_data: List[Dict],
     date_hi: str,
-    ticker_items: List[str],  # kept for compatibility; modern layout removes old TV ticker
+    ticker_items: List[str],
     out_mp4: Path,
     work_dir: Path,
 ) -> Path:
@@ -592,7 +701,7 @@ def render_long_bulletin(
     bg_parts: List[Path] = []
     wav_parts: List[Path] = []
     avatar_parts: List[Path] = []
-    headlines: List[Tuple[float, float, str]] = []
+    tab_labels: List[Tuple[float, float, str]] = []
     credit_badges: List[Tuple[float, float, str]] = []
     all_subs: List[Dict] = []
 
@@ -601,7 +710,7 @@ def render_long_bulletin(
         dur = seg["duration"]
         wav_parts.append(seg["wav"])
         avatar_parts.append(seg["avatar_mov"])
-        headlines.append((cursor, cursor + dur, seg["headline"]))
+        tab_labels.append((cursor, cursor + dur, seg.get("tab_label") or date_hi))
 
         for c in seg["cues"]:
             all_subs.append({"start": cursor + c["start"], "end": cursor + c["end"], "text": c["text"]})
@@ -629,52 +738,48 @@ def render_long_bulletin(
     )
     full_audio = _mix_bg_music(full_wav, total_dur, work_dir / "audio_long.m4a")
 
-    chrome_png = _make_long_chrome_png(work_dir / "chrome_long.png")
+    d_av = 448
+    mask_png = _make_circle_mask(d_av, work_dir / "av_mask_long.png")
+    disc_png = _make_avatar_disc(d_av, work_dir / "av_disc_long.png")
+    chrome_over = _make_long_chrome_over(work_dir / "chrome_long_over.png")
     ass_name = "long_overlays.ass"
-    _write_long_ass(work_dir / ass_name, total_dur, date_hi, headlines, all_subs, credit_badges)
+    _write_long_ass(work_dir / ass_name, total_dur, date_hi, tab_labels, all_subs, credit_badges)
 
-    # Modern compositing: photo cards → floating pill chrome → 2D avatar → animated progress bar → big Devanagari text
+    # Z-order: studio bg + rounded photo → navy circle disc → circular-clipped avatar → glowing rings/boxes/tab → text
     fc = (
-        f"[0:v][1:v]overlay=0:0[withui];"
-        f"[2:v]scale=500:-2[av];"
-        f"[withui][av]overlay=x=W-w-18:y='H-h-18+sin(t*2.0)*4':eval=frame[withav];"
-        f"color=c=#FF5A36:s=1920x8:r={FPS}[pbar];"
-        f"[withav][pbar]overlay=x='-W+(W*t/{total_dur:.3f})':y=1072:shortest=1:eval=frame[withbar];"
-        f"[withbar]ass={ass_name}[vout]"
+        f"[0:v][1:v]overlay=x=1401:y=221[withdisc];"
+        f"[2:v]fps={FPS},scale={d_av}:{d_av}:force_original_aspect_ratio=decrease,"
+        f"pad={d_av}:{d_av}:(ow-iw)/2:oh-ih:color=0x00000000,format=rgba,split[av1][av2];"
+        f"[av1]alphaextract,format=gray[ava];"
+        f"[3:v]format=gray[cm];"
+        f"[ava][cm]blend=all_mode=multiply:shortest=1[fa];"
+        f"[av2][fa]alphamerge=eof_action=endall[avcirc];"
+        f"[withdisc][avcirc]overlay=x=1401:y=221[withav];"
+        f"[withav][4:v]overlay=0:0[withui];"
+        f"[withui]ass={ass_name}[vout]"
     )
 
     _run(
         [
             "ffmpeg",
             "-y",
-            "-i",
-            str(full_bg.resolve()),
-            "-i",
-            str(chrome_png.resolve()),
-            "-i",
-            str(full_avatar.resolve()),
-            "-i",
-            str(full_audio.resolve()),
-            "-filter_complex",
-            fc,
-            "-map",
-            "[vout]",
-            "-map",
-            "3:a",
-            "-t",
-            f"{total_dur:.3f}",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "22",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "copy",
-            "-movflags",
-            "+faststart",
+            "-i", str(full_bg.resolve()),
+            "-i", str(disc_png.resolve()),
+            "-i", str(full_avatar.resolve()),
+            "-loop", "1", "-framerate", str(FPS), "-t", f"{total_dur:.3f}", "-i", str(mask_png.resolve()),
+            "-i", str(chrome_over.resolve()),
+            "-i", str(full_audio.resolve()),
+            "-filter_complex", fc,
+            "-map", "[vout]",
+            "-map", "5:a",
+            "-t", f"{total_dur:.3f}",
+            "-r", str(FPS),
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "22",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "copy",
+            "-movflags", "+faststart",
             str(out_mp4.resolve()),
         ],
         cwd=work_dir,
@@ -712,52 +817,48 @@ def render_short_video(
 
     full_bg = _concat_files(bg_parts, work_dir / "bg_short.txt", work_dir / "bg_short.mp4", ["-c", "copy"])
     full_audio = _mix_bg_music(wav_path, target_dur, work_dir / "audio_short.m4a")
-    chrome_png = _make_short_chrome_png(work_dir / "chrome_short.png")
 
+    d_av = 364
+    mask_png = _make_circle_mask(d_av, work_dir / "av_mask_short.png")
+    disc_png = _make_avatar_disc(d_av, work_dir / "av_disc_short.png")
+    chrome_over = _make_short_chrome_over(work_dir / "chrome_short_over.png")
     ass_name = "short_overlays.ass"
-    _write_short_ass(work_dir / ass_name, target_dur, top_headline, date_hi, cues, credit_badges)
+    _write_short_ass(work_dir / ass_name, target_dur, date_hi, "TOP 3 NEWS", cues, credit_badges)
 
     fc = (
-        f"[0:v][1:v]overlay=0:0[withui];"
-        f"[2:v]scale=520:-2[av];"
-        f"[withui][av]overlay=x=(W-w)/2:y='H-h-175+sin(t*2.2)*4':eval=frame[withav];"
-        f"color=c=#FF5A36:s=1080x10:r={FPS}[pbar];"
-        f"[withav][pbar]overlay=x='-W+(W*t/{target_dur:.3f})':y=0:shortest=1:eval=frame[withbar];"
-        f"[withbar]ass={ass_name}[vout]"
+        f"[0:v][1:v]overlay=x=358:y=764[withdisc];"
+        f"[2:v]fps={FPS},scale={d_av}:{d_av}:force_original_aspect_ratio=decrease,"
+        f"pad={d_av}:{d_av}:(ow-iw)/2:oh-ih:color=0x00000000,format=rgba,split[av1][av2];"
+        f"[av1]alphaextract,format=gray[ava];"
+        f"[3:v]format=gray[cm];"
+        f"[ava][cm]blend=all_mode=multiply:shortest=1[fa];"
+        f"[av2][fa]alphamerge=eof_action=endall[avcirc];"
+        f"[withdisc][avcirc]overlay=x=358:y=764[withav];"
+        f"[withav][4:v]overlay=0:0[withui];"
+        f"[withui]ass={ass_name}[vout]"
     )
 
     _run(
         [
             "ffmpeg",
             "-y",
-            "-i",
-            str(full_bg.resolve()),
-            "-i",
-            str(chrome_png.resolve()),
-            "-i",
-            str(avatar_mov.resolve()),
-            "-i",
-            str(full_audio.resolve()),
-            "-filter_complex",
-            fc,
-            "-map",
-            "[vout]",
-            "-map",
-            "3:a",
-            "-t",
-            f"{target_dur:.3f}",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "22",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "copy",
-            "-movflags",
-            "+faststart",
+            "-i", str(full_bg.resolve()),
+            "-i", str(disc_png.resolve()),
+            "-i", str(avatar_mov.resolve()),
+            "-loop", "1", "-framerate", str(FPS), "-t", f"{target_dur:.3f}", "-i", str(mask_png.resolve()),
+            "-i", str(chrome_over.resolve()),
+            "-i", str(full_audio.resolve()),
+            "-filter_complex", fc,
+            "-map", "[vout]",
+            "-map", "5:a",
+            "-t", f"{target_dur:.3f}",
+            "-r", str(FPS),
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "22",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "copy",
+            "-movflags", "+faststart",
             str(out_mp4.resolve()),
         ],
         cwd=work_dir,
@@ -776,28 +877,31 @@ def render_thumbnail(
     work_dir.mkdir(parents=True, exist_ok=True)
     out_jpg.parent.mkdir(parents=True, exist_ok=True)
 
+    bg = _make_studio_bg(W, H)
     if bg_image and bg_image.exists():
-        bg = Image.open(bg_image).convert("RGB")
-        ratio = max(W / bg.width, H / bg.height)
-        nw, nh = int(bg.width * ratio), int(bg.height * ratio)
-        bg = bg.resize((nw, nh), Image.Resampling.LANCZOS)
-        left, top = (nw - W) // 2, (nh - H) // 2
-        bg = bg.crop((left, top, left + W, top + H)).convert("RGBA")
-    else:
-        tmp = work_dir / "thumb_grad.jpg"
-        _make_modern_bg_png(tmp, W, H)
-        bg = Image.open(tmp).convert("RGBA")
+        with Image.open(bg_image) as raw:
+            photo = raw.convert("RGB")
+        r = max(W / photo.width, H / photo.height)
+        nw, nh = int(photo.width * r), int(photo.height * r)
+        photo = photo.resize((nw, nh), Image.Resampling.LANCZOS)
+        l, t = (nw - W) // 2, (nh - H) // 2
+        photo = photo.crop((l, t, l + W, t + H)).convert("RGBA")
+        # Blend photo gently behind dark navy gradient scrim
+        scrim = Image.new("RGBA", (W, H), (3, 20, 48, 175))
+        bg = Image.alpha_composite(photo, scrim)
 
-    scrim = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    sdraw = ImageDraw.Draw(scrim)
-    for x in range(W):
-        alpha = int(242 * max(0.0, 1.0 - (x / (W * 0.90))))
-        sdraw.line([(x, 0), (x, H)], fill=(10, 14, 26, alpha))
-    bg = Image.alpha_composite(bg, scrim)
+    # Diagonal orange corner ribbons
+    rib = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    rd = ImageDraw.Draw(rib)
+    rd.polygon([(0, 0), (125, 0), (0, 145)], fill=(*ORANGE_DEEP, 235))
+    rd.polygon([(1080, H), (W, 470), (W, H)], fill=(*ORANGE_GLOW, 225))
+    bg = Image.alpha_composite(bg, rib)
 
-    # Rounded modern coral tag pill
-    pd = ImageDraw.Draw(bg)
-    pd.rounded_rectangle([60, 56, 480, 132], radius=38, fill=(*CORAL_ACCENT, 255))
+    # Circular avatar medallion on right
+    d_av = 380
+    cx, cy = 1015, 365
+    disc = Image.open(_make_avatar_disc(d_av, work_dir / "thumb_disc.png")).convert("RGBA")
+    bg.alpha_composite(disc, (cx - d_av // 2, cy - d_av // 2))
 
     body_path = AVATAR_DIR / "body.png"
     mouth_path = AVATAR_DIR / "mouth_A.png"
@@ -806,15 +910,25 @@ def render_thumbnail(
         if mouth_path.exists():
             m = Image.open(mouth_path).convert("RGBA").resize(av.size, Image.Resampling.LANCZOS)
             av = Image.alpha_composite(av, m)
-        target_h = int(H * 0.90)
-        target_w = int(av.width * (target_h / av.height))
-        av = av.resize((target_w, target_h), Image.Resampling.LANCZOS)
-        bg.alpha_composite(av, (W - target_w - 8, H - target_h))
+        ratio = min(d_av / av.width, d_av / av.height)
+        nw, nh = max(2, int(av.width * ratio)), max(2, int(av.height * ratio))
+        av = av.resize((nw, nh), Image.Resampling.LANCZOS)
+        padded = Image.new("RGBA", (d_av, d_av), (0, 0, 0, 0))
+        padded.alpha_composite(av, ((d_av - nw) // 2, d_av - nh))
+        cm = Image.open(_make_circle_mask(d_av, work_dir / "thumb_cm.png")).convert("L")
+        bg.paste(padded, (cx - d_av // 2, cy - d_av // 2), Image.composite(padded.split()[3], Image.new("L", (d_av, d_av), 0), cm))
+
+    _draw_gold_circle_ring(bg, cx, cy, d_av // 2 + 2, thickness=10)
+
+    # Angled orange date tag
+    pd = ImageDraw.Draw(bg)
+    pd.polygon([(62, 134), (76, 70), (430, 70), (464, 134)], fill=(*ORANGE_GLOW, 255))
+    pd.line([(76, 70), (430, 70)], fill=(255, 240, 175, 230), width=2)
 
     base_png = work_dir / "thumb_base.png"
     bg.convert("RGB").save(base_png)
 
-    wrapped = "\\N".join(_wrap_lines(_esc_ass(headline_hi), max_chars=12)[:3])
+    wrapped = "\\N".join(_esc_ass(x) for x in _wrap_lines(headline_hi, max_chars=13)[:3])
     ass_text = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
@@ -823,15 +937,13 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Tag,Noto Sans Devanagari,42,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,60,60,0,1
-Style: Main,Noto Sans Devanagari,112,&H00FFFFFF,&H00FFFFFF,&H00000000,&HCC000000,1,0,0,0,100,100,0,0,1,7,4,7,62,480,0,1
-Style: Date,Noto Sans Devanagari,40,&H0047D1FF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,4,2,7,62,480,0,1
+Style: Tag,Noto Sans Devanagari,36,&H00281404,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,40,40,0,1
+Style: Main,Noto Sans Devanagari,104,&H00FFFFFF,&H00FFFFFF,&H001A0A01,&H35000000,1,0,0,0,100,100,0,0,1,5,4,7,64,490,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 1,0:00:00.00,0:00:05.00,Tag,,0,0,0,,{{\\pos(270,95)}}आज की 5 बड़ी खबरें
-Dialogue: 1,0:00:00.00,0:00:05.00,Main,,0,0,0,,{{\\pos(62,175)}}{wrapped}
-Dialogue: 1,0:00:00.00,0:00:05.00,Date,,0,0,0,,{{\\pos(62,616)}}{_esc_ass(date_hi)}
+Dialogue: 1,0:00:00.00,0:00:05.00,Tag,,0,0,0,,{{\\pos(262,102)}}{_esc_ass(date_hi)}
+Dialogue: 1,0:00:00.00,0:00:05.00,Main,,0,0,0,,{{\\pos(64,196)}}{wrapped}
 """
     ass_name = "thumb.ass"
     (work_dir / ass_name).write_text(ass_text, encoding="utf-8")

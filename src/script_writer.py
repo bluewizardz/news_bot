@@ -11,10 +11,17 @@ FALLBACK_MODELS = [PRIMARY_MODEL, "gemini-3.5-flash-lite"]
 
 
 class NewsSegment(BaseModel):
-    headline_hi: str = Field(description="Short Hindi headline for screen banner (max 10 words)")
-    narration_hi: str = Field(description="Natural spoken Hindi anchor script (60-85 words, Devanagari, no emojis)")
+    headline_hi: str = Field(
+        description="Short news headline for screen (max 10 words). Keep English words/acronyms/brands in English script."
+    )
+    narration_tts_hi: str = Field(
+        description="Natural spoken female Hindi anchor script for TTS (60-85 words). Write EVERYTHING in Devanagari script so Hindi TTS pronounces smoothly. No emojis."
+    )
+    narration_display_hi: str = Field(
+        description="EXACT SAME sentences in the exact same order & sentence count as narration_tts_hi (use matching । or . breaks), EXCEPT write English words, acronyms, brands, and common English terms in English (Latin) script for on-screen subtitles."
+    )
     entity_queries: List[str] = Field(
-        description="2-3 specific proper-noun English queries for Wikimedia Commons real photos (e.g. politician names, courts, cities, institutions, landmarks)"
+        description="2-3 specific proper-noun English queries for Wikimedia Commons real photos (politicians, courts, cities, landmarks, institutions)"
     )
     media_queries: List[str] = Field(
         description="2 short fallback English visual queries for Openverse/Pixabay only if no real photo exists"
@@ -24,23 +31,50 @@ class NewsSegment(BaseModel):
 
 
 class VideoMeta(BaseModel):
-    title_hi: str = Field(description="Catchy accurate Hindi YouTube title (max 90 chars)")
-    description_hi: str = Field(description="YouTube description in Hindi summarizing the stories with credits")
+    title_hi: str = Field(
+        description="Catchy accurate Hindi+English YouTube title (max 90 chars); keep English words/acronyms in English script."
+    )
+    description_hi: str = Field(
+        description="YouTube description summarizing the stories with credits; keep English words/acronyms in English script."
+    )
     tags: List[str] = Field(description="8-12 relevant Hindi/English YouTube tags")
 
 
 class DailyNewsPackage(BaseModel):
-    date_hi: str = Field(description="Today's date written naturally in Hindi")
-    thumbnail_headline_hi: str = Field(description="Very short punchy Hindi headline for thumbnail (3-5 words)")
-    ticker_items_hi: List[str] = Field(description="5 concise Hindi breaking-news ticker lines")
+    date_hi: str = Field(description="Today's date written naturally in Hindi (e.g. 19 दिसंबर 2026)")
+    thumbnail_headline_hi: str = Field(
+        description="Very short punchy headline for thumbnail (3-5 words); keep English words/acronyms in English script."
+    )
+    ticker_items_hi: List[str] = Field(
+        description="5 concise headline bullets; keep English words/acronyms in English script."
+    )
 
-    long_intro_hi: str = Field(description="Warm energetic Hindi news bulletin intro (20-30 words)")
+    long_intro_tts_hi: str = Field(
+        description="Warm energetic female Hindi anchor intro for TTS (20-30 words). Pure Devanagari."
+    )
+    long_intro_display_hi: str = Field(
+        description="Exact same intro sentence(s) as long_intro_tts_hi, with any English words in English script."
+    )
+
     segments: List[NewsSegment] = Field(description="Exactly 5 top distinct India news stories")
-    long_outro_hi: str = Field(description="Short Hindi outro asking viewers to subscribe for daily updates (18-25 words)")
+
+    long_outro_tts_hi: str = Field(
+        description="Short female Hindi anchor outro for TTS asking viewers to subscribe (18-25 words). Pure Devanagari."
+    )
+    long_outro_display_hi: str = Field(
+        description="Exact same outro sentence(s) as long_outro_tts_hi, with English words like Subscribe/Like/Share in English script."
+    )
     long_meta: VideoMeta
 
-    short_narration_hi: str = Field(description="Fast punchy Hindi roundup of top 3 stories (105-125 words total, Devanagari, no emojis)")
-    short_headline_hi: str = Field(description="Top bold Hindi title banner for the Short (max 7 words)")
+    short_narration_tts_hi: str = Field(
+        description="Fast punchy female Hindi roundup of top 3 stories for TTS (105-125 words total). Pure Devanagari. No emojis."
+    )
+    short_narration_display_hi: str = Field(
+        description="Exact same sentences in the exact same order & sentence count as short_narration_tts_hi, with English words/acronyms/brands in English script for on-screen captions."
+    )
+    short_headline_hi: str = Field(
+        description="Top bold title banner for the Short (max 7 words); keep English words/acronyms in English script."
+    )
     short_media_queries: List[str] = Field(description="3 short fallback English queries")
     short_meta: VideoMeta
 
@@ -54,26 +88,29 @@ def generate_daily_script(candidates: List[Dict]) -> DailyNewsPackage:
         + datetime.timedelta(hours=5, minutes=30)
     ).strftime("%d %B %Y")
 
-    # Don't bloat prompt with rss_image URLs
-    trimmed = [
-        {k: v for k, v in item.items() if k != "rss_image"} for item in candidates
-    ]
+    trimmed = [{k: v for k, v in item.items() if k != "rss_image"} for item in candidates]
     news_blob = json.dumps(trimmed, ensure_ascii=False, indent=2)
 
     prompt = f"""
-You are a senior female Hindi TV news anchor and producer for a daily Indian news YouTube channel. Write the anchor's first-person Hindi verbs naturally in the feminine form (e.g., "करती हूँ", "बताती हूँ").
+You are a senior female Hindi news anchor and producer for a daily Indian news YouTube channel.
 Today's date (IST): {today_ist}.
 
 From the candidate Indian news items below, select the 5 most important and DISTINCT trending stories (avoid duplicates covering the same event).
-Produce accurate, neutral, engaging Hindi news scripts strictly based ONLY on the facts in the candidate items—do NOT invent facts, quotes, or numbers.
+Produce accurate, neutral, engaging scripts strictly based ONLY on the facts in the candidate items—do NOT invent facts, quotes, or numbers.
 
-Rules:
-- All narration fields MUST be written in clean, natural spoken Hindi (Devanagari script).
-- Do NOT put emojis, hashtags, bullet symbols, or URLs inside narration fields (sent directly to TTS).
-- For `entity_queries`, give 2–3 SPECIFIC proper-noun English phrases that actually exist on Wikimedia Commons (real people, parliament, Supreme Court, specific Indian city/district, ministry, ISRO, cricket stadium, etc.).
-- Keep `media_queries` short and English (fallback only).
-- Preserve exact `source_url` from the input list for every selected segment.
-- For `short_meta.title_hi`, end with "#Shorts".
+CRITICAL — TWO-TRACK LANGUAGE RULES:
+1. Anchor grammar MUST be natural FEMININE Hindi (e.g., "करती हूँ", "बताती हूँ").
+2. `*_tts_hi` fields (FOR SPEECH ONLY):
+   - Write EVERYTHING in Devanagari script (e.g., "एफआईआर", "इसरो", "सुप्रीम कोर्ट", "सब्सक्राइब") so Hindi voiceover sounds completely smooth and natural.
+   - NO emojis, hashtags, bullet symbols, or URLs.
+3. `*_display_hi`, `headline_hi`, `thumbnail_headline_hi`, `short_headline_hi`, `title_hi`, `description_hi` (FOR ON-SCREEN TEXT):
+   - Write Hindi words in Devanagari, and write English words, acronyms, brands, tech/sports/legal/finance terms directly in English (Latin) script!
+     Examples: "FIR", "ISRO", "RBI", "UPI", "GDP", "GST", "IPL", "AI", "PM", "CM", "BCCI", "Supreme Court", "High Court", "Budget", "Police", "Report", "Flight", "Match", "Update", "Subscribe", "Like", "Share".
+   - Every `*_display_hi` field MUST have the EXACT SAME sentences in the exact same order and exact same sentence count (same । / . punctuation) as its matching `*_tts_hi` field so subtitles sync accurately to speech!
+4. For `entity_queries`, give 2–3 SPECIFIC proper-noun English phrases that actually exist on Wikimedia Commons.
+5. Keep `media_queries` short and English (fallback only).
+6. Preserve exact `source_url` from the input list for every selected segment.
+7. For `short_meta.title_hi`, end with "#Shorts".
 
 Candidate news JSON:
 {news_blob}

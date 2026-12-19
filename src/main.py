@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Dict, List
@@ -13,6 +14,27 @@ from youtube_uploader import upload_video
 
 WORK_DIR = Path("work")
 OUT_DIR = Path("output")
+
+
+def _align_display_cues(tts_cues: List[Dict], display_text: str, duration: float) -> List[Dict]:
+    """Maps Hinglish display sentences (English words in English script) onto exact TTS cue timestamps."""
+    parts = [p.strip() for p in re.split(r"(?<=[।.!?])\s+", (display_text or "").strip()) if p.strip()]
+    if not parts:
+        return tts_cues
+    if len(parts) == len(tts_cues):
+        return [
+            {"start": c["start"], "end": c["end"], "text": p}
+            for c, p in zip(tts_cues, parts)
+        ]
+    # Safe proportional fallback if sentence punctuation counts differ slightly
+    total_chars = max(1, sum(len(p) for p in parts))
+    out: List[Dict] = []
+    acc = 0.0
+    for i, p in enumerate(parts):
+        end = duration if i == len(parts) - 1 else acc + duration * (len(p) / total_chars)
+        out.append({"start": acc, "end": end, "text": p})
+        acc = end
+    return out
 
 
 def _build_description(base_desc: str, sources: List[Dict], credits: List[str]) -> str:
@@ -41,7 +63,7 @@ def main() -> None:
     candidate_by_url = {c["url"]: c for c in candidates}
     print(f"    Found {len(candidates)} fresh articles.")
 
-    print("2/6 Generating Hindi script & entity queries with Gemini...")
+    print("2/6 Generating dual TTS + Display script with Gemini...")
     pkg = generate_daily_script(candidates)
     print(f"    Title (Long):  {pkg.long_meta.title_hi}")
     print(f"    Title (Short): {pkg.short_meta.title_hi}")
@@ -54,8 +76,8 @@ def main() -> None:
     short_reuse_assets: List[Dict] = []
     thumb_bg_img = None
 
-    # Intro
-    intro_tts = synthesize_segment(pkg.long_intro_hi, WORK_DIR / "tts", "intro")
+    # Intro (pure Devanagari for speech, English-script display words for screen)
+    intro_tts = synthesize_segment(pkg.long_intro_tts_hi, WORK_DIR / "tts", "intro")
     intro_av = render_avatar_overlay(
         intro_tts["wav"], intro_tts["duration"], WORK_DIR / "avatar" / "intro.mov", render_size=540
     )
@@ -65,7 +87,7 @@ def main() -> None:
         out_dir=WORK_DIR / "media",
         prefix="intro",
         headline_hi=f"आज की 5 बड़ी खबरें — {pkg.date_hi}",
-        source_name="दैनिक भारत न्यूज़",
+        source_name="दैनिक भारत",
         target_count=2,
         include_headline_card=True,
     )
@@ -73,16 +95,17 @@ def main() -> None:
         {
             "wav": intro_tts["wav"],
             "duration": intro_tts["duration"],
-            "cues": intro_tts["cues"],
+            "cues": _align_display_cues(intro_tts["cues"], pkg.long_intro_display_hi, intro_tts["duration"]),
             "avatar_mov": intro_av,
             "assets": intro_assets,
             "headline": pkg.date_hi,
+            "tab_label": pkg.date_hi,
         }
     )
 
-    # 5 News Stories (Hybrid: Wikimedia + decoded article og:image + TV headline card)
+    # 5 News Stories
     for i, seg in enumerate(pkg.segments, 1):
-        tts = synthesize_segment(seg.narration_hi, WORK_DIR / "tts", f"story_{i}")
+        tts = synthesize_segment(seg.narration_tts_hi, WORK_DIR / "tts", f"story_{i}")
         av_mov = render_avatar_overlay(
             tts["wav"], tts["duration"], WORK_DIR / "avatar" / f"story_{i}.mov", render_size=540
         )
@@ -112,7 +135,6 @@ def main() -> None:
                     thumb_bg_img = a["path"]
                     break
 
-        # Reuse the best real visual from each of the top 3 stories for the Short!
         if i <= 3:
             real_ones = [a for a in assets if a["type"] in ("article_image", "image")]
             if real_ones:
@@ -120,40 +142,42 @@ def main() -> None:
             elif assets:
                 short_reuse_assets.append(assets[0])
 
+        short_src = seg.source_name.split()[0][:12] if seg.source_name else "NEWS"
         source_list.append({"source": seg.source_name, "url": resolved_url or seg.source_url})
         long_segments.append(
             {
                 "wav": tts["wav"],
                 "duration": tts["duration"],
-                "cues": tts["cues"],
+                "cues": _align_display_cues(tts["cues"], seg.narration_display_hi, tts["duration"]),
                 "avatar_mov": av_mov,
                 "assets": assets,
                 "headline": seg.headline_hi,
+                "tab_label": f"खबर {i}/5 • {short_src}",
             }
         )
 
     # Outro
-    outro_tts = synthesize_segment(pkg.long_outro_hi, WORK_DIR / "tts", "outro")
+    outro_tts = synthesize_segment(pkg.long_outro_tts_hi, WORK_DIR / "tts", "outro")
     outro_av = render_avatar_overlay(
         outro_tts["wav"], outro_tts["duration"], WORK_DIR / "avatar" / "outro.mov", render_size=540
     )
-    outro_assets = [
-        {
-            "type": "headline_card",
-            "headline": "हर सुबह ताज़ा खबरों के लिए चैनल सब्सक्राइब करें",
-            "source_name": "दैनिक भारत न्यूज़",
-            "credit": "",
-            "credit_short": "",
-        }
-    ]
     long_segments.append(
         {
             "wav": outro_tts["wav"],
             "duration": outro_tts["duration"],
-            "cues": outro_tts["cues"],
+            "cues": _align_display_cues(outro_tts["cues"], pkg.long_outro_display_hi, outro_tts["duration"]),
             "avatar_mov": outro_av,
-            "assets": outro_assets,
-            "headline": "दैनिक भारत न्यूज़ — सब्सक्राइब करें",
+            "assets": [
+                {
+                    "type": "headline_card",
+                    "headline": "हर सुबह ताज़ा News के लिए Subscribe करें",
+                    "source_name": "दैनिक भारत",
+                    "credit": "",
+                    "credit_short": "",
+                }
+            ],
+            "headline": "दैनिक भारत — Subscribe करें",
+            "tab_label": pkg.date_hi,
         }
     )
 
@@ -167,8 +191,11 @@ def main() -> None:
         pkg.thumbnail_headline_hi, pkg.date_hi, thumb_bg_img, thumb_jpg, WORK_DIR / "render_thumb"
     )
 
-    print("5/6 Building & rendering 9:16 YouTube Short (reusing top stories' real visuals)...")
-    short_tts = synthesize_segment(pkg.short_narration_hi, WORK_DIR / "tts", "short_main", rate="+10%")
+    print("5/6 Building & rendering 9:16 YouTube Short...")
+    short_tts = synthesize_segment(pkg.short_narration_tts_hi, WORK_DIR / "tts", "short_main", rate="+10%")
+    short_display_cues = _align_display_cues(
+        short_tts["cues"], pkg.short_narration_display_hi, short_tts["duration"]
+    )
     short_av = render_avatar_overlay(
         short_tts["wav"], short_tts["duration"], WORK_DIR / "avatar" / "short_main.mov", render_size=560
     )
@@ -179,14 +206,14 @@ def main() -> None:
             out_dir=WORK_DIR / "media",
             prefix="short",
             headline_hi=pkg.short_headline_hi,
-            source_name="दैनिक भारत न्यूज़",
+            source_name="दैनिक भारत",
             target_count=3,
         )
     short_mp4 = OUT_DIR / "daily_short.mp4"
     render_short_video(
         short_tts["wav"],
         short_tts["duration"],
-        short_tts["cues"],
+        short_display_cues,
         short_av,
         short_reuse_assets,
         pkg.short_headline_hi,
@@ -211,7 +238,6 @@ def main() -> None:
     for c in source_list:
         if c["url"] and c["url"] not in seen:
             seen.append(c["url"])
-    # Also mark original RSS URLs so dedupe stays consistent with feed entries
     for seg in pkg.segments:
         if seg.source_url and seg.source_url not in seen:
             seen.append(seg.source_url)
