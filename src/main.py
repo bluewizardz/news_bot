@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import shutil
@@ -268,6 +269,28 @@ def main() -> None:
         short_desc,
         pkg.short_meta.tags,
     )
+
+    meta_file = Path("data") / f"meta_{edition_id}.json"
+    meta_file.parent.mkdir(parents=True, exist_ok=True)
+    import datetime
+    meta_payload = {
+        "edition": edition_id,
+        "brand": cfg["brand"],
+        "date_display": pkg.date_display,
+        "story_count": total_stories,
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "long": {
+            "title": pkg.long_meta.title,
+            "description": long_desc,
+            "tags": pkg.long_meta.tags,
+        },
+        "short": {
+            "title": pkg.short_meta.title,
+            "description": short_desc,
+            "tags": pkg.short_meta.tags,
+        },
+    }
+    meta_file.write_text(json.dumps(meta_payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if not dry_run:
         seen = list(load_seen(seen_file))
