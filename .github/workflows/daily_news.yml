@@ -1,27 +1,62 @@
-name: Daily Hindi News Video Bot
+name: Daily Multi-Language News Generator
 
 on:
   schedule:
-    # 7:00 AM IST = 1:30 AM UTC every day
-    - cron: "30 1 * * *"
+    # 6:00 AM IST = 12:30 AM UTC every day
+    - cron: "30 0 * * *"
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: "Render videos only without uploading to YouTube"
-        required: false
-        default: "true"
+      edition:
+        description: "Edition to generate (all or a single edition)"
+        required: true
+        default: "all"
         type: choice
         options:
-          - "true"
+          - all
+          - hi_general
+          - hi_tech
+          - hi_sports
+          - en_general
+          - en_tech
+          - en_sports
+          - ml_general
+          - ml_tech
+          - ml_sports
+      dry_run:
+        description: "Skip updating seen_*.json history"
+        required: false
+        default: "false"
+        type: choice
+        options:
           - "false"
+          - "true"
 
 permissions:
   contents: write
 
 jobs:
-  build-and-upload:
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    outputs:
+      editions: ${{ steps.set.outputs.editions }}
+    steps:
+      - id: set
+        run: |
+          if [ "${{ github.event.inputs.edition }}" = "" ] || [ "${{ github.event.inputs.edition }}" = "all" ]; then
+            echo 'editions=["hi_general","hi_tech","hi_sports","en_general","en_tech","en_sports","ml_general","ml_tech","ml_sports"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'editions=["${{ github.event.inputs.edition }}"]' >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        edition: ${{ fromJSON(needs.plan.outputs.editions) }}
 
     steps:
       - name: Checkout repository
@@ -33,7 +68,7 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install FFmpeg, Noto Devanagari fonts & Rhubarb Lip Sync
+      - name: Install FFmpeg, Noto fonts (Hindi/Malayalam/English) & Rhubarb Lip Sync
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-noto-core unzip curl
@@ -52,34 +87,51 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Run daily news pipeline
+      - name: Generate edition (${{ matrix.edition }})
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
-          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
-          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-          YOUTUBE_PRIVACY_STATUS: "private"
-          TTS_VOICE: "hi-IN-SwaraNeural"
-          MIN_NEWS: "6"
-          MAX_NEWS: "12"
+          EDITION: ${{ matrix.edition }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         run: python src/main.py
 
-      - name: Upload generated videos as artifact (preview/backup)
+      - name: Upload video + thumbnail + upload_info.txt artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: daily-news-output
-          path: output/
+          name: daily-${{ matrix.edition }}
+          path: output/${{ matrix.edition }}/
           retention-days: 3
           if-no-files-found: warn
 
-      - name: Commit updated seen_news.json
-        if: ${{ github.event.inputs.dry_run != 'true' }}
+      - name: Upload updated seen JSON for safe merge commit
+        if: ${{ success() && github.event.inputs.dry_run != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: seen-${{ matrix.edition }}
+          path: data/seen_${{ matrix.edition }}.json
+          retention-days: 1
+          if-no-files-found: ignore
+
+  commit-seen:
+    needs: build
+    if: ${{ always() && github.event.inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all seen JSON artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: seen-*
+          path: data/
+          merge-multiple: true
+
+      - name: Commit updated seen_*.json files
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/seen_news.json
-          git diff --cached --quiet || git commit -m "Update seen_news.json [skip ci]"
+          git add data/seen_*.json || true
+          git diff --cached --quiet || git commit -m "Update seen_*.json [skip ci]"
           git push

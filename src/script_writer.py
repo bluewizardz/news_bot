@@ -7,119 +7,130 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 PRIMARY_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
-FALLBACK_MODELS = [PRIMARY_MODEL, "gemini-3.5-flash-lite"]
-
-MIN_NEWS = int(os.getenv("MIN_NEWS", "6"))
-MAX_NEWS = int(os.getenv("MAX_NEWS", "12"))
+FALLBACK_MODELS = [PRIMARY_MODEL, "gemini-3.6-flash", "gemini-3.5-flash-lite"]
 
 
-class NewsSegment(BaseModel):
-    headline_hi: str = Field(
-        description="Short news headline for screen (max 10 words). Keep English words/acronyms/brands in English script."
-    )
-    narration_tts_hi: str = Field(
-        description="Natural spoken female Hindi anchor script for TTS (45-70 words). Write EVERYTHING in Devanagari script so Hindi TTS pronounces smoothly. No emojis."
-    )
-    narration_display_hi: str = Field(
-        description="EXACT SAME sentences in the exact same order & sentence count as narration_tts_hi (use matching । or . breaks), EXCEPT write English words, acronyms, brands, and common English terms in English (Latin) script for on-screen subtitles."
-    )
-    entity_queries: List[str] = Field(
-        description="2-3 specific proper-noun English queries for Wikimedia Commons real photos (politicians, courts, cities, landmarks, institutions)"
-    )
-    media_queries: List[str] = Field(
-        description="2 short fallback English visual queries for Openverse/Pixabay only if no real photo exists"
-    )
-    source_name: str = Field(description="Original news source name")
-    source_url: str = Field(description="Exact URL of the chosen article from the input list")
+def _build_schema(min_news: int, max_news: int):
+    class NewsSegment(BaseModel):
+        headline: str = Field(description="Short news headline for screen (max 10 words).")
+        narration_tts: str = Field(
+            description="Natural spoken female anchor script for TTS (45-68 words). Written in the native script of the target language for smooth pronunciation. No emojis."
+        )
+        narration_display: str = Field(
+            description="EXACT SAME sentences, exact same order & sentence count as narration_tts, with English words/acronyms/brands written in English script for on-screen subtitles."
+        )
+        entity_queries: List[str] = Field(
+            description="2-3 specific proper-noun English queries for Wikimedia Commons real photos."
+        )
+        media_queries: List[str] = Field(
+            description="2 short fallback English visual queries for Openverse/Pixabay."
+        )
+        source_name: str = Field(description="Original news source name")
+        source_url: str = Field(description="Exact URL of the chosen article from the input list")
+
+    class ShortSegment(BaseModel):
+        story_index: int = Field(
+            description="1-based index of the EXACT matching story from `segments` (must match what this segment discusses!)."
+        )
+        narration_tts: str = Field(
+            description="Crisp spoken female anchor script for this 1 story in the Short (28-36 words). Native script for smooth TTS. No emojis."
+        )
+        narration_display: str = Field(
+            description="Exact same sentence(s) & sentence count as narration_tts, keeping English words/acronyms/brands in English script for on-screen captions."
+        )
+
+    class VideoMeta(BaseModel):
+        title: str = Field(description="Clean high-CTR YouTube title following the exact requested template.")
+        description: str = Field(description="Clear YouTube description summarizing the covered stories.")
+        tags: List[str] = Field(description="8-12 relevant YouTube tags")
+
+    class DailyNewsPackage(BaseModel):
+        date_display: str = Field(description="Today's date written naturally in the edition language (short & crisp).")
+        thumbnail_headline: str = Field(description="Very short punchy headline for thumbnail (3-5 words).")
+
+        long_intro_tts: str = Field(description="Warm energetic female anchor intro (18-26 words). Do not hardcode 5.")
+        long_intro_display: str = Field(description="Exact same intro sentence(s) with English words in English script.")
+
+        segments: List[NewsSegment] = Field(
+            description=f"Between {min_news} and {max_news} genuinely distinct, important stories."
+        )
+
+        long_outro_tts: str = Field(description="Short female anchor outro asking viewers to subscribe (16-22 words).")
+        long_outro_display: str = Field(description="Exact same outro sentence(s) with English words like Subscribe in English script.")
+        long_meta: VideoMeta
+
+        short_segments: List[ShortSegment] = Field(
+            description="EXACTLY 3 segments covering the 3 biggest stories from `segments` (each linked by its exact 1-based `story_index`)."
+        )
+        short_meta: VideoMeta
+
+    return DailyNewsPackage
 
 
-class VideoMeta(BaseModel):
-    title_hi: str = Field(
-        description="Catchy accurate Hindi+English YouTube title (max 90 chars); keep English words/acronyms in English script."
-    )
-    description_hi: str = Field(
-        description="YouTube description summarizing the stories with credits; keep English words/acronyms in English script."
-    )
-    tags: List[str] = Field(description="8-12 relevant Hindi/English YouTube tags")
+def _language_rules(lang: str) -> str:
+    if lang == "hi":
+        return """
+- Anchor language: Hindi (natural FEMININE verbs like "करती हूँ", "बताती हूँ").
+- `*_tts` fields: Write EVERYTHING in Devanagari script (e.g., "एफआईआर", "इसरो", "सुप्रीम कोर्ट", "सब्सक्राइब") so Hindi TTS speaks smoothly.
+- `*_display`, `headline`, `thumbnail_headline`, `title`, `description`: Write Hindi in Devanagari, and English words/acronyms/brands/tech/sports/finance terms in English (Latin) script (e.g., "FIR", "ISRO", "RBI", "UPI", "IPL", "AI", "Supreme Court", "Budget", "Subscribe").
+- `date_display` example: "19 दिसंबर 2026".
+"""
+    if lang == "ml":
+        return """
+- Anchor language: Natural spoken Malayalam (Kerala newsroom tone, clear & engaging).
+- `*_tts` fields: Write EVERYTHING in Malayalam script (translating any English input headlines cleanly into Malayalam script) so Malayalam TTS speaks smoothly without English stuttering.
+- `*_display`, `headline`, `thumbnail_headline`, `title`, `description`: Write Malayalam in Malayalam script, and English words/acronyms/brands/tech/sports terms in English (Latin) script (e.g., "AI", "ISRO", "IPL", "KSRTC", "FIR", "CM", "Apple", "Google", "Subscribe").
+- `date_display` example: "19 ഡിസംബർ 2026".
+"""
+    return """
+- Anchor language: Clear, engaging Indian English (news presenter tone).
+- `*_tts` and `*_display` should both be identical clean spoken English (write acronyms naturally like "ISRO", "RBI", "IPL", "AI").
+- `date_display` example: "19 Dec 2026".
+"""
 
 
-class DailyNewsPackage(BaseModel):
-    date_hi: str = Field(description="Today's date written naturally in Hindi (e.g. 19 दिसंबर 2026)")
-    thumbnail_headline_hi: str = Field(
-        description="Very short punchy headline for thumbnail (3-5 words); keep English words/acronyms in English script."
-    )
-    ticker_items_hi: List[str] = Field(
-        description="Concise headline bullets matching the selected stories; keep English words/acronyms in English script."
-    )
-
-    long_intro_tts_hi: str = Field(
-        description="Warm energetic female Hindi anchor intro for TTS (20-30 words). Pure Devanagari. Do not hardcode the number 5."
-    )
-    long_intro_display_hi: str = Field(
-        description="Exact same intro sentence(s) as long_intro_tts_hi, with any English words in English script."
-    )
-
-    segments: List[NewsSegment] = Field(
-        description=f"Between {MIN_NEWS} and {MAX_NEWS} genuinely distinct, important India news stories"
-    )
-
-    long_outro_tts_hi: str = Field(
-        description="Short female Hindi anchor outro for TTS asking viewers to subscribe (18-25 words). Pure Devanagari."
-    )
-    long_outro_display_hi: str = Field(
-        description="Exact same outro sentence(s) as long_outro_tts_hi, with English words like Subscribe/Like/Share in English script."
-    )
-    long_meta: VideoMeta
-
-    short_narration_tts_hi: str = Field(
-        description="Fast punchy female Hindi roundup of top 3 stories for TTS (105-125 words total). Pure Devanagari. No emojis."
-    )
-    short_narration_display_hi: str = Field(
-        description="Exact same sentences in the exact same order & sentence count as short_narration_tts_hi, with English words/acronyms/brands in English script for on-screen captions."
-    )
-    short_headline_hi: str = Field(
-        description="Top bold title banner for the Short (max 7 words); keep English words/acronyms in English script."
-    )
-    short_media_queries: List[str] = Field(description="3 short fallback English queries")
-    short_meta: VideoMeta
-
-
-def generate_daily_script(candidates: List[Dict]) -> DailyNewsPackage:
+def generate_daily_script(candidates: List[Dict], cfg: Dict):
     api_key = os.environ["GEMINI_API_KEY"]
     client = genai.Client(api_key=api_key)
 
-    today_ist = (
-        datetime.datetime.now(datetime.timezone.utc)
-        + datetime.timedelta(hours=5, minutes=30)
-    ).strftime("%d %B %Y")
+    min_news = cfg["min_news"]
+    max_news = cfg["max_news"]
+    schema = _build_schema(min_news, max_news)
+
+    now_ist = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=5, minutes=30)
+    date_long = now_ist.strftime("%d %b %Y")   # e.g. 19 Dec 2026
+    date_short = now_ist.strftime("%d %b")     # e.g. 19 Dec
 
     trimmed = [{k: v for k, v in item.items() if k != "rss_image"} for item in candidates]
     news_blob = json.dumps(trimmed, ensure_ascii=False, indent=2)
 
     prompt = f"""
-You are a senior female Hindi news anchor and producer for a daily Indian news YouTube channel.
-Today's date (IST): {today_ist}.
+You are a senior female news anchor and producer creating the "{cfg['brand']}" daily YouTube bulletin ({cfg['category'].upper()} edition).
+Today's date (IST): {date_long}.
 
-From the candidate Indian news items below, select between {MIN_NEWS} and {MAX_NEWS} of the most important, DISTINCT trending stories.
-- Decide the exact count dynamically based on news strength: pick {MIN_NEWS}–8 on a quieter news day, or 9–{MAX_NEWS} when there are plenty of major distinct stories.
-- NEVER pad with weak trivia, gossip, or duplicate articles covering the same event.
-- Keep each story crisp (45–70 words) so even a {MAX_NEWS}-story bulletin stays energetic and watchable.
-- Do NOT hardcode "5 बड़ी खबरें" in the intro—keep the intro accurate to the actual number of stories you selected (or say "आज की सभी बड़ी खबरें").
-- Stick STRICTLY to the facts in the candidate items—do NOT invent facts, quotes, or numbers.
+Editorial Focus:
+{cfg['focus_instructions']}
 
-CRITICAL — TWO-TRACK LANGUAGE RULES:
-1. Anchor grammar MUST be natural FEMININE Hindi (e.g., "करती हूँ", "बताती हूँ").
-2. `*_tts_hi` fields (FOR SPEECH ONLY):
-   - Write EVERYTHING in Devanagari script (e.g., "एफआईआर", "इसरो", "सुप्रीम कोर्ट", "सब्सक्राइब") so Hindi voiceover sounds completely smooth and natural.
-   - NO emojis, hashtags, bullet symbols, or URLs.
-3. `*_display_hi`, `headline_hi`, `thumbnail_headline_hi`, `short_headline_hi`, `title_hi`, `description_hi` (FOR ON-SCREEN TEXT):
-   - Write Hindi words in Devanagari, and write English words, acronyms, brands, tech/sports/legal/finance terms directly in English (Latin) script!
-     Examples: "FIR", "ISRO", "RBI", "UPI", "GDP", "GST", "IPL", "AI", "PM", "CM", "BCCI", "Supreme Court", "High Court", "Budget", "Police", "Report", "Flight", "Match", "Update", "Subscribe", "Like", "Share".
-   - Every `*_display_hi` field MUST have the EXACT SAME sentences in the exact same order and exact same sentence count (same । / . punctuation) as its matching `*_tts_hi` field so subtitles sync accurately to speech!
-4. For `entity_queries`, give 2–3 SPECIFIC proper-noun English phrases that actually exist on Wikimedia Commons.
-5. Keep `media_queries` short and English (fallback only).
-6. Preserve exact `source_url` from the input list for every selected segment.
-7. For `short_meta.title_hi`, end with "#Shorts".
+Selection Rules:
+- Select between {min_news} and {max_news} genuinely distinct, important stories from the candidates below.
+- Never pad with trivia or duplicate articles covering the same event.
+- Base ALL facts strictly on the candidate JSON—do NOT invent facts, quotes, or numbers.
+- Keep each story crisp (45–68 words). Do NOT hardcode "5 stories".
+- For `short_segments`, pick EXACTLY 3 biggest stories from your `segments` and set `story_index` to that story's EXACT 1-based position in `segments` (so the visuals match the spoken story 100%!). Keep each Short segment tightly 28–36 words so all 3 together stay under 55 seconds.
+
+Language Rules:
+{_language_rules(cfg['lang'])}
+- Every `*_display` field MUST have the EXACT SAME sentences, order, and sentence count (same । / . punctuation) as its matching `*_tts` field.
+- NO emojis, hashtags, bullet symbols, or URLs inside `*_tts` narration fields.
+- `entity_queries` MUST be 2–3 specific proper-noun English phrases that exist on Wikimedia Commons.
+- Preserve exact `source_url` from the input list for every selected segment.
+
+Title Template Rules (STRICT):
+- `long_meta.title` (under 88 chars, NO clickbait/all-caps spam):
+  LEAD with the top 2 biggest stories (do NOT start with "Today's Top News" / "आज की बड़ी खबरें"), formatted as:
+  `[Top Story 1], [Top Story 2] | {date_long} | {cfg['title_suffix']}`
+- `short_meta.title` (STRICTLY under 65 chars):
+  `[Biggest Hook] + {cfg['short_plus_label']} | {date_short} #Shorts`
 
 Candidate news JSON:
 {news_blob}
@@ -133,13 +144,19 @@ Candidate news JSON:
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=DailyNewsPackage,
-                    temperature=0.4,
+                    response_schema=schema,
+                    temperature=0.35,
                 ),
             )
-            pkg = DailyNewsPackage.model_validate_json(response.text)
-            if len(pkg.segments) > MAX_NEWS:
-                pkg.segments = pkg.segments[:MAX_NEWS]
+            pkg = schema.model_validate_json(response.text)
+            if len(pkg.segments) > max_news:
+                pkg.segments = pkg.segments[:max_news]
+            # Validate short_segments story_index safely
+            n = len(pkg.segments)
+            for idx, ss in enumerate(pkg.short_segments[:3], 1):
+                if not (1 <= ss.story_index <= n):
+                    ss.story_index = min(idx, n)
+            pkg.short_segments = pkg.short_segments[:3]
             return pkg
         except Exception as e:
             last_err = e

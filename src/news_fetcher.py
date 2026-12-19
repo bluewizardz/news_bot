@@ -2,18 +2,9 @@ import html
 import json
 import re
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 import feedparser
 import trafilatura
-
-SEEN_FILE = Path("data/seen_news.json")
-
-RSS_FEEDS = [
-    ("Google News India", "https://news.google.com/rss?hl=hi&gl=IN&ceid=IN:hi"),
-    ("BBC Hindi", "https://feeds.bbci.co.uk/hindi/rss.xml"),
-    ("Amar Ujala", "https://www.amarujala.com/rss/breaking-news.xml"),
-    ("Navbharat Times", "https://navbharattimes.indiatimes.com/rssfeedsdefault.cms"),
-]
 
 
 def _clean_html(raw: str) -> str:
@@ -42,7 +33,6 @@ def _extract_rss_image(entry) -> str:
 
 
 def resolve_article_url(url: str) -> str:
-    """Decodes opaque Google News RSS links into the real publisher URL (only call for selected stories)."""
     if not url or "news.google.com" not in url:
         return url
     try:
@@ -56,24 +46,23 @@ def resolve_article_url(url: str) -> str:
     return url
 
 
-def load_seen() -> set:
-    if not SEEN_FILE.exists():
+def load_seen(seen_file: Path) -> set:
+    if not seen_file.exists():
         return set()
     try:
-        return set(json.loads(SEEN_FILE.read_text(encoding="utf-8")))
+        return set(json.loads(seen_file.read_text(encoding="utf-8")))
     except Exception:
         return set()
 
 
-def save_seen(seen_urls: List[str], max_keep: int = 400) -> None:
-    SEEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    SEEN_FILE.write_text(
+def save_seen(seen_urls: List[str], seen_file: Path, max_keep: int = 400) -> None:
+    seen_file.parent.mkdir(parents=True, exist_ok=True)
+    seen_file.write_text(
         json.dumps(seen_urls[-max_keep:], ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
 
 def _extract_article_snippet(url: str, fallback: str) -> str:
-    # Skip slow full-page download when the RSS snippet is already detailed enough
     if len(fallback) >= 140:
         return fallback[:700]
     try:
@@ -91,12 +80,17 @@ def _extract_article_snippet(url: str, fallback: str) -> str:
     return fallback[:600]
 
 
-def fetch_trending_news(limit: int = 28, per_feed: int = 10) -> List[Dict]:
-    seen = load_seen()
+def fetch_trending_news(
+    feeds: List[Tuple[str, str]],
+    seen_file: Path,
+    limit: int = 26,
+    per_feed: int = 9,
+) -> List[Dict]:
+    seen = load_seen(seen_file)
     items: List[Dict] = []
     seen_titles = set()
 
-    for feed_name, feed_url in RSS_FEEDS:
+    for feed_name, feed_url in feeds:
         try:
             parsed = feedparser.parse(feed_url)
         except Exception as e:
