@@ -60,7 +60,7 @@ jobs:
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           YOUTUBE_PRIVACY_STATUS: "private"
-          TTS_VOICE: "hi-IN-MadhurNeural"
+          TTS_VOICE: "hi-IN-SwaraNeural"
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         run: python src/main.py
 

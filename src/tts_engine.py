@@ -8,7 +8,7 @@ from typing import Dict, List, Tuple
 import edge_tts
 
 # Male anchor: hi-IN-MadhurNeural | Female anchor: hi-IN-SwaraNeural
-DEFAULT_VOICE = os.getenv("TTS_VOICE", "hi-IN-MadhurNeural")
+DEFAULT_VOICE = os.getenv("TTS_VOICE", "hi-IN-SwaraNeural")
 DEFAULT_RATE = os.getenv("TTS_RATE", "+5%")
 
 

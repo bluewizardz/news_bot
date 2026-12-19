@@ -5,7 +5,7 @@ from typing import Dict, List
 
 from avatar_lipsync import render_avatar_overlay
 from media_fetcher import MediaFetcher
-from news_fetcher import fetch_trending_news, load_seen, save_seen
+from news_fetcher import fetch_trending_news, load_seen, resolve_article_url, save_seen
 from script_writer import generate_daily_script
 from tts_engine import synthesize_segment
 from video_renderer import render_long_bulletin, render_short_video, render_thumbnail
@@ -17,12 +17,12 @@ OUT_DIR = Path("output")
 
 def _build_description(base_desc: str, sources: List[Dict], credits: List[str]) -> str:
     src_lines = "\n".join(f"- {s['source']}: {s['url']}" for s in sources if s.get("url"))
-    credit_lines = "\n".join(f"- {c}" for c in dict.fromkeys(credits[:12]))
+    credit_lines = "\n".join(f"- {c}" for c in dict.fromkeys(credits[:15]))
     return (
         f"{base_desc}\n\n"
         f"मुख्य समाचार स्रोत:\n{src_lines}\n\n"
         f"मीडिया क्रेडिट:\n{credit_lines}\n\n"
-        f"नोट: यह दैनिक समाचार बुलेटिन एक 2D एनिमेटेड अवतार और स्वचालित वॉइसओवर की मदद से प्रस्तुत किया गया है।"
+        f"नोट: यह दैनिक समाचार बुलेटिन 2D एनिमेटेड अवतार और स्वचालित वॉइसओवर की मदद से प्रस्तुत किया गया है।"
     )
 
 
@@ -38,42 +38,89 @@ def main() -> None:
     candidates = fetch_trending_news(limit=12)
     if len(candidates) < 3:
         raise RuntimeError("Not enough fresh news items found today.")
+    candidate_by_url = {c["url"]: c for c in candidates}
     print(f"    Found {len(candidates)} fresh articles.")
 
-    print("2/6 Generating Hindi script & metadata with Gemini...")
+    print("2/6 Generating Hindi script & entity queries with Gemini...")
     pkg = generate_daily_script(candidates)
     print(f"    Title (Long):  {pkg.long_meta.title_hi}")
     print(f"    Title (Short): {pkg.short_meta.title_hi}")
 
     fetcher = MediaFetcher()
 
-    # Build 16:9 Long-form bulletin segments: Intro + 5 Stories + Outro
-    print("3/6 Building 16:9 bulletin audio, lip-sync & B-roll...")
+    print("3/6 Building 16:9 bulletin audio, lip-sync & REAL news visuals...")
     long_segments: List[Dict] = []
     source_list: List[Dict] = []
+    short_reuse_assets: List[Dict] = []
     thumb_bg_img = None
 
-    plan = [
-        ("intro", pkg.long_intro_hi, pkg.date_hi, ["india news studio city"], "India Gate New Delhi"),
-    ]
-    for i, seg in enumerate(pkg.segments, 1):
-        plan.append((f"story_{i}", seg.narration_hi, seg.headline_hi, seg.media_queries, seg.entity_query))
-        source_list.append({"source": seg.source_name, "url": seg.source_url})
-    plan.append(
-        ("outro", pkg.long_outro_hi, "दैनिक भारत न्यूज़ — सब्सक्राइब करें", ["india map flag"], "")
+    # Intro
+    intro_tts = synthesize_segment(pkg.long_intro_hi, WORK_DIR / "tts", "intro")
+    intro_av = render_avatar_overlay(
+        intro_tts["wav"], intro_tts["duration"], WORK_DIR / "avatar" / "intro.mov", render_size=540
+    )
+    intro_assets = fetcher.fetch_for_segment(
+        entity_queries=["India Gate New Delhi", "Sansad Bhavan New Delhi"],
+        media_queries=["india news"],
+        out_dir=WORK_DIR / "media",
+        prefix="intro",
+        headline_hi=f"आज की 5 बड़ी खबरें — {pkg.date_hi}",
+        source_name="दैनिक भारत न्यूज़",
+        target_count=2,
+        include_headline_card=True,
+    )
+    long_segments.append(
+        {
+            "wav": intro_tts["wav"],
+            "duration": intro_tts["duration"],
+            "cues": intro_tts["cues"],
+            "avatar_mov": intro_av,
+            "assets": intro_assets,
+            "headline": pkg.date_hi,
+        }
     )
 
-    for stem, text, headline, queries, entity in plan:
-        tts = synthesize_segment(text, WORK_DIR / "tts", stem)
+    # 5 News Stories (Hybrid: Wikimedia + decoded article og:image + TV headline card)
+    for i, seg in enumerate(pkg.segments, 1):
+        tts = synthesize_segment(seg.narration_hi, WORK_DIR / "tts", f"story_{i}")
         av_mov = render_avatar_overlay(
-            tts["wav"], tts["duration"], WORK_DIR / "avatar" / f"{stem}.mov", render_size=540
+            tts["wav"], tts["duration"], WORK_DIR / "avatar" / f"story_{i}.mov", render_size=540
         )
-        assets = fetcher.fetch_for_segment(queries, entity, WORK_DIR / "media", stem, count=2)
-        if thumb_bg_img is None and stem.startswith("story_"):
+
+        orig = candidate_by_url.get(seg.source_url, {})
+        rss_img = orig.get("rss_image", "")
+        resolved_url = resolve_article_url(seg.source_url)
+        print(f"    Story {i} [{seg.source_name}] -> {resolved_url[:75]}")
+
+        assets = fetcher.fetch_for_segment(
+            entity_queries=seg.entity_queries,
+            media_queries=seg.media_queries,
+            out_dir=WORK_DIR / "media",
+            prefix=f"story_{i}",
+            rss_image=rss_img,
+            resolved_url=resolved_url,
+            source_name=seg.source_name,
+            headline_hi=seg.headline_hi,
+            target_count=3,
+            include_headline_card=True,
+        )
+        print(f"      Visuals: {[a['type'] for a in assets]}")
+
+        if thumb_bg_img is None:
             for a in assets:
-                if a["type"] == "image":
+                if a["type"] in ("article_image", "image"):
                     thumb_bg_img = a["path"]
                     break
+
+        # Reuse the best real visual from each of the top 3 stories for the Short!
+        if i <= 3:
+            real_ones = [a for a in assets if a["type"] in ("article_image", "image")]
+            if real_ones:
+                short_reuse_assets.append(real_ones[0])
+            elif assets:
+                short_reuse_assets.append(assets[0])
+
+        source_list.append({"source": seg.source_name, "url": resolved_url or seg.source_url})
         long_segments.append(
             {
                 "wav": tts["wav"],
@@ -81,33 +128,69 @@ def main() -> None:
                 "cues": tts["cues"],
                 "avatar_mov": av_mov,
                 "assets": assets,
-                "headline": headline,
+                "headline": seg.headline_hi,
             }
         )
+
+    # Outro
+    outro_tts = synthesize_segment(pkg.long_outro_hi, WORK_DIR / "tts", "outro")
+    outro_av = render_avatar_overlay(
+        outro_tts["wav"], outro_tts["duration"], WORK_DIR / "avatar" / "outro.mov", render_size=540
+    )
+    outro_assets = [
+        {
+            "type": "headline_card",
+            "headline": "हर सुबह ताज़ा खबरों के लिए चैनल सब्सक्राइब करें",
+            "source_name": "दैनिक भारत न्यूज़",
+            "credit": "",
+            "credit_short": "",
+        }
+    ]
+    long_segments.append(
+        {
+            "wav": outro_tts["wav"],
+            "duration": outro_tts["duration"],
+            "cues": outro_tts["cues"],
+            "avatar_mov": outro_av,
+            "assets": outro_assets,
+            "headline": "दैनिक भारत न्यूज़ — सब्सक्राइब करें",
+        }
+    )
 
     long_mp4 = OUT_DIR / "daily_bulletin.mp4"
     thumb_jpg = OUT_DIR / "thumbnail.jpg"
     print("4/6 Rendering 16:9 video & thumbnail...")
-    render_long_bulletin(long_segments, pkg.date_hi, pkg.ticker_items_hi, long_mp4, WORK_DIR / "render_long")
-    render_thumbnail(pkg.thumbnail_headline_hi, pkg.date_hi, thumb_bg_img, thumb_jpg, WORK_DIR / "render_thumb")
+    render_long_bulletin(
+        long_segments, pkg.date_hi, pkg.ticker_items_hi, long_mp4, WORK_DIR / "render_long"
+    )
+    render_thumbnail(
+        pkg.thumbnail_headline_hi, pkg.date_hi, thumb_bg_img, thumb_jpg, WORK_DIR / "render_thumb"
+    )
 
-    # Build 9:16 YouTube Short
-    print("5/6 Building & rendering 9:16 YouTube Short...")
+    print("5/6 Building & rendering 9:16 YouTube Short (reusing top stories' real visuals)...")
     short_tts = synthesize_segment(pkg.short_narration_hi, WORK_DIR / "tts", "short_main", rate="+10%")
     short_av = render_avatar_overlay(
         short_tts["wav"], short_tts["duration"], WORK_DIR / "avatar" / "short_main.mov", render_size=560
     )
-    short_assets = fetcher.fetch_for_segment(
-        pkg.short_media_queries, pkg.segments[0].entity_query if pkg.segments else "", WORK_DIR / "media", "short", count=4
-    )
+    if not short_reuse_assets:
+        short_reuse_assets = fetcher.fetch_for_segment(
+            entity_queries=pkg.segments[0].entity_queries if pkg.segments else ["India"],
+            media_queries=pkg.short_media_queries,
+            out_dir=WORK_DIR / "media",
+            prefix="short",
+            headline_hi=pkg.short_headline_hi,
+            source_name="दैनिक भारत न्यूज़",
+            target_count=3,
+        )
     short_mp4 = OUT_DIR / "daily_short.mp4"
     render_short_video(
         short_tts["wav"],
         short_tts["duration"],
         short_tts["cues"],
         short_av,
-        short_assets,
+        short_reuse_assets,
         pkg.short_headline_hi,
+        pkg.date_hi,
         short_mp4,
         WORK_DIR / "render_short",
     )
@@ -124,11 +207,14 @@ def main() -> None:
     upload_video(long_mp4, pkg.long_meta.title_hi, long_desc, pkg.long_meta.tags, thumbnail_path=thumb_jpg)
     upload_video(short_mp4, pkg.short_meta.title_hi, short_desc, pkg.short_meta.tags, thumbnail_path=None)
 
-    # Save chosen story URLs so tomorrow's run won't repeat them
     seen = list(load_seen())
-    for s in source_list:
-        if s["url"] and s["url"] not in seen:
-            seen.append(s["url"])
+    for c in source_list:
+        if c["url"] and c["url"] not in seen:
+            seen.append(c["url"])
+    # Also mark original RSS URLs so dedupe stays consistent with feed entries
+    for seg in pkg.segments:
+        if seg.source_url and seg.source_url not in seen:
+            seen.append(seg.source_url)
     save_seen(seen)
     print("Done! Daily bulletin + Short uploaded and seen_news.json updated.")
 
